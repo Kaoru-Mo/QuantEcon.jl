@@ -9,6 +9,8 @@
         @test u(2.0) > u(1.0)  # Ensure it is increasing
         @test isapprox(derivative(u, 1.0), 2.0)
         @test isapprox(derivative(u, 2.0), 1.0)
+        @test isapprox(inv_derivative(u, 1.0), 2.0)
+        @test isapprox(inv_derivative(u, derivative(u, 0.3)), 0.3)
 
         # Test "extrapolation evaluations"
         @test isapprox(u(0.5e-10), u(1e-10) + derivative(u, 1e-10)*(0.5e-10 - 1e-10))
@@ -27,6 +29,8 @@
         @test u(5.0) > u(3.0)  # Ensure it is increasing
         @test isapprox(derivative(u, 1.0), 1.0)
         @test isapprox(derivative(u, 2.0), 0.25)
+        @test isapprox(inv_derivative(u, 0.25), 2.0)
+        @test isapprox(inv_derivative(CRRAUtility(1.5, 2.0), derivative(CRRAUtility(1.5, 2.0), 0.3)), 0.3)
 
         # Test "extrapolation evaluations"
         @test isapprox(u(0.5e-10), u(1e-10) + derivative(u, 1e-10)*(0.5e-10 - 1e-10))

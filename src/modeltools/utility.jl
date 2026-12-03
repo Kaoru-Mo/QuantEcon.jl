@@ -18,7 +18,7 @@ u(c) = \xi \log(c)
 Additionally, this code assumes that if c < 1e-10 then
 
 ```math
-u(c) = \xi (\log(10^{-10}) + 10^10*(c - 10^{-10}))
+u(c) = \xi (\log(10^{-10}) + 10^{10}*(c - 10^{-10}))
 ```
 
 # Fields
@@ -36,6 +36,7 @@ LogUtility() = LogUtility(1.0)
     c > 1e-10 ? u.ξ*log(c) : u.ξ*(log(1e-10) + 1e10*(c - 1e-10))
 derivative(u::LogUtility, c::Float64) =
     c > 1e-10 ? u.ξ / c : u.ξ*1e10
+inv_derivative(u::LogUtility, m::Float64) = u.ξ / m
 
 @doc doc"""
     CRRAUtility
@@ -77,6 +78,42 @@ end
            u.ξ * ((1e-10^(1.0 - u.γ) - 1.0) / (1.0 - u.γ) + 1e-10^(-u.γ)*(c - 1e-10))
 derivative(u::CRRAUtility, c::Float64) =
     c > 1e-10 ? u.ξ * c^(-u.γ) : u.ξ*1e-10^(-u.γ)
+inv_derivative(u::CRRAUtility, m::Float64) = (m / u.ξ)^(-1.0 / u.γ)
+
+@doc raw"""
+    inv_derivative(u, m)
+
+Inverse of the marginal utility of `u`: the consumption `c` such that
+`derivative(u, c) == m`. Methods are defined for `LogUtility` and
+`CRRAUtility`, where respectively
+
+```math
+c = \xi / m \quad \text{and} \quad c = (m / \xi)^{-1 / \gamma}.
+```
+
+These are the inverses of `derivative` for `c > 1e-10`. For larger `m`, where
+`derivative` is constant because of the linear extension of the utility below
+`c = 1e-10`, they return the inverse of the unmodified marginal utility.
+
+# Arguments
+
+- `u::AbstractUtility`: The utility function.
+- `m::Float64`: Marginal utility, positive.
+
+# Returns
+
+- `c::Float64`: Consumption at which the marginal utility equals `m`.
+
+# Examples
+
+```julia
+julia> u = CRRAUtility(2.0);
+
+julia> inv_derivative(u, derivative(u, 0.5))
+0.5
+```
+"""
+inv_derivative
 
 
 # Labor Utility
