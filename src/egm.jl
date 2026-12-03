@@ -1,6 +1,6 @@
 #=
-Endogenous grid method (EGM) for one-dimensional consumption-savings
-problems with a post-decision state.
+Endogenous grid method (EGM) for one-dimensional dynamic programming problems
+with a post-decision state.
 
 References
 ----------
@@ -10,105 +10,118 @@ dynamic stochastic optimization problems. Economics Letters, 91(3), 312-320.
 https://julia.quantecon.org/dynamic_programming/egm_policy_iter.html
 =#
 
-"""
-    EGMProblem{TU,TUI,TG,TGS}
+@doc raw"""
+    EGMProblem{TU,TG,TGS,TM,TE}
 
-Consumption-savings problem that can be solved by the endogenous grid
-method. The household maximizes the expected discounted sum of `u(c)`
-subject to `s = x - c ≥ s_min` and `x′ = Γ(s, z′, ϵ′)`, where `x` is the
-endogenous state, `s` is savings (the post-decision state), `z` follows a
-finite Markov chain and `ϵ` is an IID shock. The lower bound `s_min` is the
-first point of the savings grid. The shock `ϵ` may be a number or a tuple,
-for example `(ζ, η)` for a return shock and an income shock. At interior choices the Euler
-equation is `u′(c) = β E[Γ_s(s, z′, ϵ′) u′(σ(x′, z′)) | z]`.
+Dynamic programming problem with a post-decision state that can be solved by
+the endogenous grid method. In the endogenous state `x` and the exogenous
+state `z`, the agent chooses an action `a`, which yields the reward `u(a)`
+and leaves the post-decision state `s = x - a`. The next period state is
+`x' = Gamma(s, z', e')`, where `z` follows a finite Markov chain and `e` is an
+IID shock. The problem is
+
+```math
+\max \; \mathbb{E} \sum_{t=0}^{\infty} \beta^t u(a_t)
+\quad \text{s.t.} \quad
+s_t = x_t - a_t \geq s_{\min}, \quad
+x_{t+1} = \Gamma(s_t, z_{t+1}, e_{t+1}),
+```
+
+where the lower bound ``s_{\min}`` is the first point of the grid `s_grid`.
+At interior choices the policy ``\sigma`` satisfies the Euler equation
+
+```math
+u'(\sigma(x, z)) =
+\beta \mathbb{E} \left[ \Gamma_s(s, z', e') \, u'(\sigma(x', z')) \mid z \right],
+```
+
+where ``\Gamma_s`` is the derivative of ``\Gamma`` with respect to `s`. The
+shock `e` may be a number or a tuple, for example a pair of a return shock
+and an income shock.
 
 # Fields
 
-- `β::Float64`: Discount factor.
-- `u_prime::TU`: Marginal utility `u′(c)`.
-- `u_prime_inv::TUI`: Inverse of the marginal utility.
-- `Γ::TG`: Next period state `Γ(s, z′, ϵ′)`.
-- `Γ_s::TGS`: Derivative of `Γ` with respect to `s`, called as `Γ_s(s, z′, ϵ′)`.
-- `Π::Matrix{Float64}`: Transition matrix of the exogenous state.
-- `z_vals::Vector{Float64}`: Values of the exogenous state.
-- `ϵ_vals::Vector{TE}`: Nodes of the IID shock. Each element is a number or a tuple.
-- `ϵ_weights::Vector{Float64}`: Weights of the nodes, summing to one.
-- `s_grid::Vector{Float64}`: Exogenous grid for savings. `s_grid[1]` is the lower bound of savings.
+- `u::TU`: Reward function, such as `LogUtility` or `CRRAUtility`. The methods `derivative(u, a)` and `inv_derivative(u, m)` must be defined for it.
+- `Gamma::TG`: Next period state, called as `Gamma(s, z', e')`.
+- `Gamma_s::TGS`: Derivative of `Gamma` with respect to `s`, called as `Gamma_s(s, z', e')`.
+- `beta::Float64`: Discount factor.
+- `s_grid::Vector{Float64}`: Exogenous grid for the post-decision state. `s_grid[1]` is its lower bound.
+- `mc::TM`: Markov chain of the exogenous state. Its state values are passed to `Gamma` and `Gamma_s` as `z'`.
+- `shock_vals::Vector{TE}`: Nodes of the IID shock. Each element is a number or a tuple.
+- `shock_weights::Vector{Float64}`: Weights of the nodes, summing to one.
 """
-struct EGMProblem{TU,TUI,TG,TGS,TE}
-    β::Float64
-    u_prime::TU
-    u_prime_inv::TUI
-    Γ::TG
-    Γ_s::TGS
-    Π::Matrix{Float64}
-    z_vals::Vector{Float64}
-    ϵ_vals::Vector{TE}
-    ϵ_weights::Vector{Float64}
+struct EGMProblem{TU,TG,TGS,TM<:MarkovChain,TE}
+    u::TU
+    Gamma::TG
+    Gamma_s::TGS
+    beta::Float64
     s_grid::Vector{Float64}
+    mc::TM
+    shock_vals::Vector{TE}
+    shock_weights::Vector{Float64}
 end
 
 """
-    EGMProblem(; β, u_prime, u_prime_inv, Γ, Γ_s, s_grid, mc, ϵ_vals, ϵ_weights)
+    EGMProblem(u, Gamma, Gamma_s, beta, s_grid; mc, shock_vals, shock_weights)
 
-Construct an `EGMProblem` from keyword arguments.
+Construct an `EGMProblem` from the reward function, the transition of the
+endogenous state, the discount factor and the grid for the post-decision
+state.
 
 # Arguments
 
-- `;β::Real`: Discount factor.
-- `;u_prime`: Marginal utility, called as `u_prime(c)`.
-- `;u_prime_inv`: Inverse of the marginal utility.
-- `;Γ`: Next period state, called as `Γ(s, z′, ϵ′)`.
-- `;Γ_s`: Derivative of `Γ` with respect to `s`, called as `Γ_s(s, z′, ϵ′)`.
-- `;s_grid::AbstractVector`: Increasing grid for savings. `s_grid[1]` is the lower bound of savings, for example `-b` for a borrowing limit `b`.
-- `;mc::MarkovChain`: Markov chain of the exogenous state. The default is a chain with a single state.
-- `;ϵ_vals::AbstractVector([0.0])`: Nodes of the IID shock. Each element is passed to `Γ` and `Γ_s` as is, so it can be a tuple when there are several shocks.
-- `;ϵ_weights::AbstractVector`: Weights of the nodes. The default is equal weights.
+- `u`: Reward function, such as `LogUtility()` or `CRRAUtility(gamma)`. The methods `derivative(u, a)` and `inv_derivative(u, m)` must be defined for it.
+- `Gamma`: Next period state, called as `Gamma(s, z', e')`.
+- `Gamma_s`: Derivative of `Gamma` with respect to `s`, called as `Gamma_s(s, z', e')`.
+- `beta::Real`: Discount factor.
+- `s_grid::AbstractVector`: Increasing grid for the post-decision state. `s_grid[1]` is its lower bound, for example `-b` for a borrowing limit `b`.
+- `;mc::MarkovChain`: Markov chain of the exogenous state. The default is a chain with the single state `0.0`.
+- `;shock_vals::AbstractVector([0.0])`: Nodes of the IID shock. Each element is passed to `Gamma` and `Gamma_s` as is, so it can be a tuple when there are several shocks.
+- `;shock_weights::AbstractVector`: Weights of the nodes. The default is equal weights.
 
 # Returns
 
 - `p::EGMProblem`: The problem instance.
 """
-function EGMProblem(; β, u_prime, u_prime_inv, Γ, Γ_s, s_grid,
+function EGMProblem(u, Gamma, Gamma_s, beta::Real, s_grid::AbstractVector;
                     mc::MarkovChain=MarkovChain(ones(1, 1), [0.0]),
-                    ϵ_vals=[0.0],
-                    ϵ_weights=fill(1 / length(ϵ_vals), length(ϵ_vals)))
-    Π = Matrix{Float64}(mc.p)
-    z = collect(Float64, mc.state_values)
-    ϵ = collect(ϵ_vals)
-    w = collect(Float64, ϵ_weights)
+                    shock_vals::AbstractVector=[0.0],
+                    shock_weights::AbstractVector=
+                        fill(1 / length(shock_vals), length(shock_vals)))
+    e = collect(shock_vals)
+    w = collect(Float64, shock_weights)
     s = collect(Float64, s_grid)
-    if length(w) != length(ϵ) || !isapprox(sum(w), 1.0)
-        throw(ArgumentError("ϵ_weights must match ϵ_vals and sum to 1"))
+    if length(w) != length(e) || !isapprox(sum(w), 1.0)
+        throw(ArgumentError("shock_weights must match shock_vals and sum to 1"))
     end
     if length(s) < 2 || !all(diff(s) .> 0)
         throw(ArgumentError("s_grid must be increasing with at least two points"))
     end
-    return EGMProblem(Float64(β), u_prime, u_prime_inv, Γ, Γ_s, Π, z, ϵ, w, s)
+    return EGMProblem(u, Gamma, Gamma_s, Float64(beta), s, mc, e, w)
 end
 
 """
     EGMSolution
 
-Solution of an `EGMProblem`. Calling `sol(x, j)` returns consumption at the
+Solution of an `EGMProblem`. Calling `sol(x, j)` returns the action at the
 endogenous state `x` and the `j`-th exogenous state.
 
 # Fields
 
-- `a::Matrix{Float64}`: Endogenous grid, one column for each exogenous state. The first row is the lower bound of savings `s_min`, where consumption is zero.
-- `c::Matrix{Float64}`: Consumption on the endogenous grid.
+- `x::Matrix{Float64}`: Endogenous grid of the state, one column for each exogenous state. The first row is the lower bound of the post-decision state `s_grid[1]`, where the action is zero.
+- `sigma::Matrix{Float64}`: Action on the endogenous grid.
 - `num_iter::Int`: Number of iterations.
 - `converged::Bool`: Whether the iteration converged.
 """
 struct EGMSolution
-    a::Matrix{Float64}
-    c::Matrix{Float64}
+    x::Matrix{Float64}
+    sigma::Matrix{Float64}
     num_iter::Int
     converged::Bool
 end
 
 (sol::EGMSolution)(x::Real, j::Integer) =
-    _egm_interp(view(sol.a, :, j), view(sol.c, :, j), x)
+    _egm_interp(view(sol.x, :, j), view(sol.sigma, :, j), x)
 
 # Linear interpolation. Returns `ys[1]` below the grid and extrapolates
 # linearly from the last two points above it.
@@ -120,23 +133,26 @@ function _egm_interp(xs::AbstractVector, ys::AbstractVector, x::Real)
     return (1 - t) * ys[i] + t * ys[i+1]
 end
 
-# The policy that saves the minimum, c = x - s_min, as a pair (a, c)
+# The policy that keeps the post-decision state at its lower bound,
+# a = x - s_min, as a pair (x, sigma)
 function _egm_initial_policy(p::EGMProblem)
-    n_s, n_z = length(p.s_grid), length(p.z_vals)
+    n_s, n_z = length(p.s_grid), length(p.mc.state_values)
     s_min = p.s_grid[1]
     g = collect(range(s_min, max(p.s_grid[end], s_min + 1.0), length=n_s + 1))
-    a = repeat(g, 1, n_z)
-    return a, a .- s_min
+    x = repeat(g, 1, n_z)
+    return x, x .- s_min
 end
 
-# Next period state must not fall below the lower bound of savings when
-# savings are at the lower bound; otherwise consumption would be negative.
+# The next period state must not fall below the lower bound of the
+# post-decision state when the post-decision state is at the lower bound;
+# otherwise the action would be negative.
 function _egm_check_feasible(p::EGMProblem)
     s_min = p.s_grid[1]
-    for z in p.z_vals, ϵ in p.ϵ_vals
-        if p.Γ(s_min, z, ϵ) < s_min - 1e-12
-            throw(ArgumentError("lower bound of savings is too loose: " *
-                                "Γ(s_min, z′, ϵ′) < s_min for some states"))
+    for z in p.mc.state_values, e in p.shock_vals
+        if p.Gamma(s_min, z, e) < s_min - 1e-12
+            throw(ArgumentError("lower bound of the post-decision state is " *
+                                "too loose: Gamma(s_min, z', e') < s_min " *
+                                "for some states"))
         end
     end
     return nothing
@@ -175,65 +191,67 @@ power_grid(s_max::Real, n::Integer; k::Real=3.0, s_min::Real=0.0) =
     [s_min + (s_max - s_min) * ((i - 1) / (n - 1))^k for i in 1:n]
 
 """
-    egm_step(p, a_in, c_in)
+    egm_step(p, x_in, sigma_in)
 
 Apply the Coleman-Reffett operator once, using the endogenous grid method.
-The current policy is given by consumption `c_in` on the endogenous grid
-`a_in`, with one column for each exogenous state.
+The current policy is given by the action `sigma_in` on the endogenous grid
+`x_in`, with one column for each exogenous state.
 
 # Arguments
 
 - `p::EGMProblem`: The problem.
-- `a_in::AbstractMatrix`: Current endogenous grid.
-- `c_in::AbstractMatrix`: Current consumption on `a_in`.
+- `x_in::AbstractMatrix`: Current endogenous grid.
+- `sigma_in::AbstractMatrix`: Current action on `x_in`.
 
 # Returns
 
-- `a_out::Matrix{Float64}`: Updated endogenous grid. The first row is the lower bound of savings.
-- `c_out::Matrix{Float64}`: Updated consumption on `a_out`.
+- `x_out::Matrix{Float64}`: Updated endogenous grid. The first row is the lower bound of the post-decision state.
+- `sigma_out::Matrix{Float64}`: Updated action on `x_out`.
 """
-function egm_step(p::EGMProblem, a_in::AbstractMatrix, c_in::AbstractMatrix)
-    n_s, n_z, n_ϵ = length(p.s_grid), length(p.z_vals), length(p.ϵ_vals)
+function egm_step(p::EGMProblem, x_in::AbstractMatrix, sigma_in::AbstractMatrix)
+    z_vals, P = p.mc.state_values, p.mc.p
+    n_s, n_z, n_e = length(p.s_grid), length(z_vals), length(p.shock_vals)
 
-    # m[i, k] = E_ϵ[Γ_s(s_i, z_k, ϵ) u′(σ(Γ(s_i, z_k, ϵ), z_k))]
+    # m[i, k] = E_e[Gamma_s(s_i, z_k, e) u'(sigma(Gamma(s_i, z_k, e), z_k))]
     m = zeros(n_s, n_z)
     for k in 1:n_z
-        z_next = p.z_vals[k]
-        a_k, c_k = view(a_in, :, k), view(c_in, :, k)
+        z_next = z_vals[k]
+        x_k, sigma_k = view(x_in, :, k), view(sigma_in, :, k)
         for i in 1:n_s
             s = p.s_grid[i]
             acc = 0.0
-            for l in 1:n_ϵ
-                ϵ_next = p.ϵ_vals[l]
-                c_next = _egm_interp(a_k, c_k, p.Γ(s, z_next, ϵ_next))
-                acc += p.ϵ_weights[l] * p.Γ_s(s, z_next, ϵ_next) *
-                       p.u_prime(c_next)
+            for l in 1:n_e
+                e_next = p.shock_vals[l]
+                a_next = _egm_interp(x_k, sigma_k, p.Gamma(s, z_next, e_next))
+                acc += p.shock_weights[l] * p.Gamma_s(s, z_next, e_next) *
+                       derivative(p.u, a_next)
             end
             m[i, k] = acc
         end
     end
 
-    # first row: at x = s_min consumption is zero, and the straight line to the
-    # next point gives c = x - s_min where the constraint binds
-    a_out = fill(p.s_grid[1], n_s + 1, n_z)
-    c_out = zeros(n_s + 1, n_z)
+    # first row: at x = s_min the action is zero, and the straight line to the
+    # next point gives a = x - s_min where the constraint binds
+    x_out = fill(p.s_grid[1], n_s + 1, n_z)
+    sigma_out = zeros(n_s + 1, n_z)
     for j in 1:n_z, i in 1:n_s
         expectation = 0.0
         for k in 1:n_z
-            expectation += p.Π[j, k] * m[i, k]
+            expectation += P[j, k] * m[i, k]
         end
-        c = p.u_prime_inv(p.β * expectation)
-        c_out[i+1, j] = c
-        a_out[i+1, j] = p.s_grid[i] + c
+        a = inv_derivative(p.u, p.beta * expectation)
+        sigma_out[i+1, j] = a
+        x_out[i+1, j] = p.s_grid[i] + a
     end
-    return a_out, c_out
+    return x_out, sigma_out
 end
 
 """
     solve(p; tol=1e-5, max_iter=1000)
 
-Solve an `EGMProblem` by iterating `egm_step` from the policy that saves the
-minimum, until the largest change in consumption is below `tol`.
+Solve an `EGMProblem` by iterating `egm_step` from the policy that keeps the
+post-decision state at its lower bound, until the largest change in the
+action is below `tol`.
 
 # Arguments
 
@@ -264,35 +282,36 @@ julia> round(sol(5.0, 1), digits=4)  # consumption at x = 5 in the first state
 """
 function solve(p::EGMProblem; tol::Real=1e-5, max_iter::Integer=1000)
     _egm_check_feasible(p)
-    a, c = _egm_initial_policy(p)
+    x, sigma = _egm_initial_policy(p)
     for it in 1:max_iter
-        a_new, c_new = egm_step(p, a, c)
-        for j in axes(a_new, 2)
-            if !issorted(view(a_new, :, j))
+        x_new, sigma_new = egm_step(p, x, sigma)
+        for j in axes(x_new, 2)
+            if !issorted(view(x_new, :, j))
                 throw(ArgumentError("endogenous grid is not monotone; " *
                                     "the problem is outside the scope of EGM"))
             end
         end
-        err = maximum(abs.(c_new .- c))
-        a, c = a_new, c_new
-        err < tol && return EGMSolution(a, c, it, true)
+        err = maximum(abs.(sigma_new .- sigma))
+        x, sigma = x_new, sigma_new
+        err < tol && return EGMSolution(x, sigma, it, true)
     end
-    return EGMSolution(a, c, max_iter, false)
+    return EGMSolution(x, sigma, max_iter, false)
 end
 
 """
-    ifp_problem(; R, β, γ, mc, y, b, s_grid)
+    ifp_problem(; R, beta, gamma, mc, y, b, s_grid)
 
-Income fluctuation problem with CRRA utility. The state `x` is cash on hand,
-savings satisfy `s = x - c ≥ -b`, and `x′ = R * s + y(z′)`. In the timing
-`c + a′ ≤ R * a + y(z)` with `a′ ≥ -b`, this corresponds to
-`x = R * a + y(z)` and `s = a′`.
+Income fluctuation problem with CRRA utility, as an `EGMProblem`. The state
+`x` is cash on hand, the action is consumption `c`, the post-decision state is
+savings `s = x - c >= -b`, and `x' = R * s + y(z')`. In the timing
+`c + a' <= R * a + y(z)` with `a' >= -b`, this corresponds to
+`x = R * a + y(z)` and `s = a'`.
 
 # Arguments
 
 - `;R::Real(1.01)`: Gross interest rate.
-- `;β::Real(0.96)`: Discount factor.
-- `;γ::Real(1.5)`: Coefficient of relative risk aversion. `γ = 1` gives log utility.
+- `;beta::Real(0.96)`: Discount factor.
+- `;gamma::Real(1.5)`: Coefficient of relative risk aversion. `gamma = 1` gives log utility.
 - `;mc::MarkovChain`: Markov chain of the exogenous state.
 - `;y(exp)`: Income as a function of the exogenous state.
 - `;b::Real(0.0)`: Borrowing limit.
@@ -307,7 +326,7 @@ savings satisfy `s = x - c ≥ -b`, and `x′ = R * s + y(z′)`. In the timing
 ```julia
 julia> mc = MarkovChain([0.6 0.4; 0.05 0.95], log.([0.5, 1.0]));
 
-julia> p = ifp_problem(; γ=1.0, mc=mc, b=1.0,
+julia> p = ifp_problem(; gamma=1.0, mc=mc, b=1.0,
                        s_grid=power_grid(16.0, 200; s_min=-1.0));
 
 julia> sol = solve(p);
@@ -316,21 +335,16 @@ julia> round(sol(0.0, 1), digits=4)
 0.7934
 ```
 """
-function ifp_problem(; R::Real=1.01, β::Real=0.96, γ::Real=1.5,
+function ifp_problem(; R::Real=1.01, beta::Real=0.96, gamma::Real=1.5,
                      mc::MarkovChain=MarkovChain([0.6 0.4; 0.05 0.95],
                                                  [-10.0, log(2.0)]),
                      y=exp, b::Real=0.0,
                      s_grid=range(-b, 16.0, length=200))
-    β * R < 1 || throw(ArgumentError("stability condition βR < 1 violated"))
-    first(s_grid) ≈ -b ||
+    beta * R < 1 ||
+        throw(ArgumentError("stability condition beta * R < 1 violated"))
+    isapprox(first(s_grid), -b) ||
         throw(ArgumentError("the first point of s_grid must be -b"))
-    if γ == 1
-        u_prime, u_prime_inv = c -> 1 / c, v -> 1 / v
-    else
-        u_prime, u_prime_inv = c -> c^(-γ), v -> v^(-1 / γ)
-    end
-    return EGMProblem(; β=β, u_prime=u_prime, u_prime_inv=u_prime_inv,
-                      Γ=(s, z, ϵ) -> R * s + y(z),
-                      Γ_s=(s, z, ϵ) -> R,
-                      s_grid=s_grid, mc=mc)
+    u = gamma == 1 ? LogUtility() : CRRAUtility(gamma)
+    return EGMProblem(u, (s, z, e) -> R * s + y(z), (s, z, e) -> R,
+                      beta, s_grid; mc=mc)
 end
