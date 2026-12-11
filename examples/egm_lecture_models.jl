@@ -13,18 +13,16 @@ using QuantEcon
 using Printf
 using Random
 
-# Marginal utility and its inverse for log (gamma = 1) and CRRA utility
-u_pair(gamma) = gamma == 1 ? (c -> 1 / c, x -> 1 / x) :
-                             (c -> c^(-gamma), x -> x^(-1 / gamma))
+# Utility type for log (gamma = 1) and CRRA utility
+utility(gamma) = gamma == 1 ? LogUtility() : CRRAUtility(gamma)
 
 # Income fluctuation problem: m' = R a + y(z'), a >= -b, where m is cash on
 # hand and a is saving
 function ifp(; R=1.01, beta=0.96, gamma=1.5,
              mc=MarkovChain([0.6 0.4; 0.05 0.95], [-10.0, log(2.0)]),
              y=exp, b=0.0, a_grid=range(-b, 16.0, length=200))
-    up, upi = u_pair(gamma)
-    return EGMProblem((a, z, e) -> R * a + y(z), (a, z, e) -> R, beta, a_grid;
-                      u_prime=up, u_prime_inv=upi, mc=mc)
+    return EGMProblem(utility(gamma), (a, z, e) -> R * a + y(z),
+                      (a, z, e) -> R, beta, a_grid; mc=mc)
 end
 
 # Consumption m - a(m, z_j)
@@ -86,9 +84,8 @@ let alpha = 0.65, beta = 0.95
     transition = (a, z, e) -> a^alpha * e
     dtransition_da = (a, z, e) -> alpha * a^(alpha - 1) * e
     a_grid = range(1e-6, 4.0, length=200)
-    up, upi = u_pair(1.0)
-    p = EGMProblem(transition, dtransition_da, beta, a_grid;
-                   u_prime=up, u_prime_inv=upi, shocks=shocks)
+    p = EGMProblem(LogUtility(), transition, dtransition_da, beta, a_grid;
+                   shocks=shocks)
     res = solve(p)
     report("1. Optimal Growth II (log utility)", res)
     err = maximum(abs(cons(res, y, 1) - (1 - alpha * beta) * y)
@@ -96,9 +93,8 @@ let alpha = 0.65, beta = 0.95
     @printf("  max |c(y) - (1 - alpha beta) y| = %.2e\n", err)
 
     # exercise in the lecture: CRRA utility
-    up, upi = u_pair(1.5)
-    p = EGMProblem(transition, dtransition_da, beta, a_grid;
-                   u_prime=up, u_prime_inv=upi, shocks=shocks)
+    p = EGMProblem(CRRAUtility(1.5), transition, dtransition_da, beta, a_grid;
+                   shocks=shocks)
     res = solve(p)
     report("   Optimal Growth II (CRRA, gamma = 1.5)", res)
     worst, _ = euler_check(p, res, range(0.05, 3.5, length=100))
@@ -122,12 +118,11 @@ let gamma = 1.5, beta = 0.96, a_r = 0.16, b_r = 0.0, a_y = 0.2, b_y = 0.5
     rng = MersenneTwister(1234)
     eta_draws, zeta_draws = randn(rng, 100), randn(rng, 100)
     pairs = vec([(zeta, eta) for zeta in zeta_draws, eta in eta_draws])
-    up, upi = u_pair(gamma)
-    p = EGMProblem((a, z, e) -> exp(a_r * e[1] + b_r) * a +
+    p = EGMProblem(CRRAUtility(gamma),
+                   (a, z, e) -> exp(a_r * e[1] + b_r) * a +
                                 exp(a_y * e[2] + z * b_y),
                    (a, z, e) -> exp(a_r * e[1] + b_r),
                    beta, power_grid(100.0, 100);
-                   u_prime=up, u_prime_inv=upi,
                    mc=MarkovChain([0.9 0.1; 0.1 0.9], [0.0, 1.0]),
                    shocks=pairs)
     res = solve(p)

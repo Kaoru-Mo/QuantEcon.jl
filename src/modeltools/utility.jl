@@ -111,7 +111,6 @@ derivative(u::LogUtility, c::Real) =
     c > 1e-10 ? u.ξ / c : u.ξ*1e10*one(c)
 inv(u::LogUtility, x::Real) = exp(x / u.ξ)
 derivativeinv(u::LogUtility, x::Real) = u.ξ / x
-inv_derivative(u::LogUtility, m::Float64) = u.ξ / m
 
 @doc doc"""
     CRRAUtility
@@ -156,42 +155,6 @@ derivative(u::CRRAUtility, c::Real) =
 inv(u::CRRAUtility, x::Real) =
     ((1.0 - u.γ) * x / u.ξ + 1.0)^(1.0 / (1.0 - u.γ))
 derivativeinv(u::CRRAUtility, x::Real) = (u.ξ / x)^(1.0 / u.γ)
-inv_derivative(u::CRRAUtility, m::Float64) = (m / u.ξ)^(-1.0 / u.γ)
-
-@doc raw"""
-    inv_derivative(u, m)
-
-Inverse of the marginal utility of `u`: the consumption `c` such that
-`derivative(u, c) == m`. Methods are defined for `LogUtility` and
-`CRRAUtility`, where respectively
-
-```math
-c = \xi / m \quad \text{and} \quad c = (m / \xi)^{-1 / \gamma}.
-```
-
-These are the inverses of `derivative` for `c > 1e-10`. For larger `m`, where
-`derivative` is constant because of the linear extension of the utility below
-`c = 1e-10`, they return the inverse of the unmodified marginal utility.
-
-# Arguments
-
-- `u::AbstractUtility`: The utility function.
-- `m::Float64`: Marginal utility, positive.
-
-# Returns
-
-- `c::Float64`: Consumption at which the marginal utility equals `m`.
-
-# Examples
-
-```julia
-julia> u = CRRAUtility(2.0);
-
-julia> inv_derivative(u, derivative(u, 0.5))
-0.5
-```
-"""
-inv_derivative
 
 
 # Labor Utility

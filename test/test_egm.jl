@@ -4,13 +4,22 @@
     u_pair_egm(gamma) = gamma == 1 ? (c -> 1 / c, x -> 1 / x) :
                                      (c -> c^(-gamma), x -> x^(-1 / gamma))
 
-    # Income fluctuation problem: m' = R a + y(z'), a >= -b
+    # Utility type for log (gamma = 1) and CRRA utility
+    u_type_egm(gamma) = gamma == 1 ? LogUtility() : CRRAUtility(gamma)
+
+    # Income fluctuation problem: m' = R a + y(z'), a >= -b. With
+    # utype=true, it is built from the utility type, otherwise from the
+    # marginal utility and its inverse.
     function ifp_egm(; R=1.01, beta=0.96, gamma=1.5,
                      mc=MarkovChain([0.6 0.4; 0.05 0.95], [-10.0, log(2.0)]),
-                     y=exp, b=0.0, a_grid=range(-b, 16.0, length=200))
+                     y=exp, b=0.0, a_grid=range(-b, 16.0, length=200),
+                     utype=false)
+        T, Ta = (a, z, e) -> R * a + y(z), (a, z, e) -> R
+        utype && return EGMProblem(u_type_egm(gamma), T, Ta, beta, a_grid;
+                                   mc=mc)
         up, upi = u_pair_egm(gamma)
-        return EGMProblem((a, z, e) -> R * a + y(z), (a, z, e) -> R,
-                          beta, a_grid; u_prime=up, u_prime_inv=upi, mc=mc)
+        return EGMProblem(T, Ta, beta, a_grid; u_prime=up, u_prime_inv=upi,
+                          mc=mc)
     end
 
     # Consumption m - a(m, z_j)
@@ -94,6 +103,43 @@
         @test p_egm.foc_inv(8.0, 0.0, 2.0) ≈ 2.0 + 8.0^(-1 / 1.5)  # a + u'^{-1}(x)
         @test p_egm.transition(2.0, log(0.5), 0.0) ≈ 1.01 * 2.0 + 0.5
         @test p_egm.dtransition_da(2.0, log(0.5), 0.0) == 1.01
+    end
+
+    @testset "constructor from a utility type" begin
+        mc_u_egm = MarkovChain([0.6 0.4; 0.05 0.95], log.([0.5, 1.0]))
+        for gamma_egm in (1.0, 1.5)
+            u_egm = u_type_egm(gamma_egm)
+            p_egm = ifp_egm(; gamma=gamma_egm, mc=mc_u_egm, utype=true)
+            @test p_egm.dreward_dm(3.0, 0.0, 2.5) == derivative(u_egm, 0.5)
+            @test p_egm.foc_inv(2.0, 0.0, 1.0) == 1.0 + derivativeinv(u_egm, 2.0)
+            @test p_egm.mc === mc_u_egm
+            @test p_egm.shocks == [0.0]
+            @test p_egm.weights == [1.0]
+            # same result as the constructor from the marginal utility
+            res_u_egm = solve(p_egm)
+            res_f_egm = solve(ifp_egm(; gamma=gamma_egm, mc=mc_u_egm))
+            @test res_u_egm.num_iter == res_f_egm.num_iter
+            @test res_u_egm.m ≈ res_f_egm.m atol=1e-10
+            @test res_u_egm.a == res_f_egm.a
+        end
+        # input checks of the general constructor still apply
+        @test_throws ArgumentError EGMProblem(LogUtility(), (a, z, e) -> a,
+                                              (a, z, e) -> 1.0, 0.9, [1.0, 0.5])
+        # negative consumption next period at the lower bound: income 0.5
+        # cannot repay the interest on a debt of 60 at r = 0.01. The utility
+        # types extend u linearly, so the marginal utility stays positive and
+        # the constructor has to catch this.
+        @test derivative(LogUtility(), -0.1) > 0
+        for gamma_egm in (1.0, 1.5)
+            @test_throws ArgumentError ifp_egm(; gamma=gamma_egm, b=60.0,
+                                               mc=mc_u_egm, utype=true)
+        end
+        # a debt of 40 can be repaid
+        @test solve(ifp_egm(; gamma=1.0, b=40.0, mc=mc_u_egm, utype=true,
+                            a_grid=power_grid(16.0, 200; s_min=-40.0))).converged
+        # zero consumption next period is allowed
+        p_cake_egm = ifp_egm(; R=1.0, gamma=1.5, y=z -> 0.0, utype=true)
+        @test solve(p_cake_egm).converged
     end
 
     @testset "result" begin
@@ -249,15 +295,15 @@
         @test ineq_ok_egm
     end
 
-    # The four lecture models, with the default parameters of the lectures
+    # The four lecture models, with the default parameters of the lectures,
+    # built from the utility types
     @testset "lecture models" begin
         # Optimal Growth II (Julia lecture): log utility, f(k) = k^alpha
         alpha_lec, beta_lec = 0.65, 0.95
         shocks_lec = exp.(0.1 .* randn(MersenneTwister(42), 250))
-        p_lec = EGMProblem((a, z, e) -> a^alpha_lec * e,
+        p_lec = EGMProblem(LogUtility(), (a, z, e) -> a^alpha_lec * e,
                            (a, z, e) -> alpha_lec * a^(alpha_lec - 1) * e,
                            beta_lec, range(1e-6, 4.0, length=200);
-                           u_prime=c -> 1 / c, u_prime_inv=x -> 1 / x,
                            shocks=shocks_lec)
         res_lec = solve(p_lec)
         @test res_lec.converged
@@ -267,7 +313,7 @@
 
         # IFP III (Python lecture): values from the NumPy reference
         # implementation of the same algorithm
-        res_lec = solve(ifp_egm(; a_grid=power_grid(16.0, 200)))
+        res_lec = solve(ifp_egm(; a_grid=power_grid(16.0, 200), utype=true))
         @test res_lec.num_iter == 79
         ref_lec = [0.15296134945366843 0.3388851397592786;
                    0.2984629603484307 0.6310622198980002;
@@ -290,7 +336,8 @@
                     1.856071234825249 1.8975335816424832]
         for (b_lec, refb_lec) in ((0.0, ref0_lec), (1.0, ref1_lec))
             res_lec = solve(ifp_egm(; gamma=1.0, mc=mc_lec, b=b_lec,
-                            a_grid=power_grid(16.0, 200; s_min=-b_lec)))
+                            a_grid=power_grid(16.0, 200; s_min=-b_lec),
+                            utype=true))
             @test res_lec.converged
             for (i, m) in enumerate((0.0, 1.0, 5.0, 10.0)), j in 1:2
                 @test cons_egm(res_lec, m, j) ≈ refb_lec[i, j] atol=1e-6
@@ -302,12 +349,10 @@
         gamma_lec, ar_lec, br_lec, ay_lec, by_lec = 1.5, 0.16, 0.0, 0.2, 0.5
         rng_lec = MersenneTwister(1234)
         eta_lec, zeta_lec = randn(rng_lec, 20), randn(rng_lec, 20)
-        up_lec, upi_lec = u_pair_egm(gamma_lec)
-        p_lec = EGMProblem(
+        p_lec = EGMProblem(CRRAUtility(gamma_lec),
             (a, z, e) -> exp(ar_lec * e[1] + br_lec) * a + exp(ay_lec * e[2] + z * by_lec),
             (a, z, e) -> exp(ar_lec * e[1] + br_lec),
             0.96, power_grid(100.0, 200);
-            u_prime=up_lec, u_prime_inv=upi_lec,
             mc=MarkovChain([0.9 0.1; 0.1 0.9], [0.0, 1.0]),
             shocks=vec([(zeta, eta) for zeta in zeta_lec, eta in eta_lec]))
         res_lec = solve(p_lec)

@@ -177,6 +177,7 @@ After making code changes, run the test files relevant to the change (`Pkg.test(
   - `optimization.jl`, `zeros.jl` - Numerical optimization and root finding
   - `interp.jl`, `quad.jl` - Interpolation and quadrature methods
   - `util.jl` - Grid generation and utility functions
+  - `egm.jl` - Endogenous grid method (`EGMProblem`, `egm_step`, `solve`, `EGMResult`, `power_grid`); `EGMProblem` can be built from a utility type (`LogUtility`, `CRRAUtility`, via `derivative`/`derivativeinv`) or from a marginal utility and its inverse
 - `ext/` - Package extensions. `QuantEconPOMDPsExt.jl` is the POMDPs.jl integration, loaded when both `POMDPs` and `POMDPTools` are loaded (weak dependencies in `Project.toml`). `ext/examples/` holds example scripts that need those packages; they are kept there on purpose, do not move them to `examples/`
 - `test/` - Test files `test_<name>.jl`; `test/runtests.jl` runs only those whose `<name>` is in its `tests` list (`quad` is commented out there, because `test_quad.jl` needs MAT.jl, so of `src/quad.jl` only `qnwnorm` and `qnwlogn` are covered by the test suite, in `test_qnwnorm.jl`)
 - `benchmark/` - Benchmark suite in BenchmarkTools.jl/PkgBenchmark.jl format (see `benchmark/README.md`)

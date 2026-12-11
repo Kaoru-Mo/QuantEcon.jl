@@ -58,7 +58,7 @@ export
 
 # modeltools
     AbstractUtility, LogUtility, CRRAUtility, CFEUtility, EllipticalUtility,
-    derivative, derivativeinv, inv, inv_derivative,
+    derivative, derivativeinv, inv,
 
 # gth_solve
     gth_solve,

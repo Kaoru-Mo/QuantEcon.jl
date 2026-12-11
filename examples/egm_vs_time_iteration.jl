@@ -14,10 +14,8 @@ const mc_cmp = MarkovChain([0.6 0.4; 0.05 0.95], [log(0.5), log(2.0)])
 
 # --- EGM ---------------------------------------------------------------
 # m は手元の現金，行動 a は貯蓄で，m' = R a + y(z')
-p = EGMProblem((a, z, e) -> R_cmp * a + exp(z), (a, z, e) -> R_cmp,
-               beta_cmp, power_grid(16.0, 200);
-               u_prime=c -> c^(-gamma_cmp), u_prime_inv=x -> x^(-1 / gamma_cmp),
-               mc=mc_cmp)
+p = EGMProblem(CRRAUtility(gamma_cmp), (a, z, e) -> R_cmp * a + exp(z),
+               (a, z, e) -> R_cmp, beta_cmp, power_grid(16.0, 200); mc=mc_cmp)
 
 # --- 求根による time iteration（固定した資産の格子の上で解く） ----------
 function K_root(c::Matrix{Float64}, grid::Vector{Float64}, P, y_vals)

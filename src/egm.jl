@@ -124,7 +124,9 @@ Construct an `EGMProblem` for consumption and saving, with the reward
 `u(m - a)`: the consumption is `m - a` and the action `a` is saving. The
 derivative of the reward is `dreward_dm = (m, z, a) -> u_prime(m - a)` and the
 inverse of the first-order condition is
-`foc_inv = (x, z, a) -> a + u_prime_inv(x)`.
+`foc_inv = (x, z, a) -> a + u_prime_inv(x)`. For a utility type such as
+`LogUtility` or `CRRAUtility`, the method `EGMProblem(u, transition,
+dtransition_da, beta, a_grid)` can be used instead.
 
 # Arguments
 
@@ -164,6 +166,69 @@ function EGMProblem(transition, dtransition_da, beta::Real,
     foc_inv = (x, z, a) -> a + u_prime_inv(x)
     return EGMProblem(dreward_dm, foc_inv, transition, dtransition_da,
                       beta, a_grid; kwargs...)
+end
+
+"""
+    EGMProblem(u, transition, dtransition_da, beta, a_grid; mc, shocks, weights)
+
+Construct an `EGMProblem` for consumption and saving from a utility type, with
+the reward `u(m - a)`: the consumption is `m - a` and the action `a` is
+saving. The derivative of the reward is
+`dreward_dm = (m, z, a) -> derivative(u, m - a)` and the inverse of the
+first-order condition is `foc_inv = (x, z, a) -> a + derivativeinv(u, x)`.
+
+Since the utility types extend `u` linearly below `1e-10`, `derivative(u, c)`
+is positive even for negative consumption, and the check in `solve` that the
+marginal reward is positive does not detect an infeasible lower bound of
+saving. This constructor therefore checks that the consumption next period is
+not negative when saving is at its lower bound, that is,
+`transition(a_grid[1], z', e') - a_grid[1] >= 0` for all `z'` and `e'`, and
+throws an `ArgumentError` otherwise.
+
+# Arguments
+
+- `u::AbstractUtility`: Utility function, such as `LogUtility()` or `CRRAUtility(gamma)`. The methods `derivative(u, c)` and `derivativeinv(u, x)` must be defined for it.
+- `transition`: Next period state, called as `transition(a, z', e')`.
+- `dtransition_da`: Derivative of `transition` with respect to `a`, called as `dtransition_da(a, z', e')`.
+- `beta::Real`: Discount factor.
+- `a_grid::AbstractVector`: Increasing grid for saving. `a_grid[1]` is its lower bound, for example `-b` for a borrowing limit `b`.
+- `;mc::MarkovChain`: Markov chain of the exogenous state. The default is a chain with the single state `0.0`.
+- `;shocks::AbstractVector([0.0])`: Nodes of the IID shock.
+- `;weights::AbstractVector`: Weights of the nodes. The default is equal weights.
+
+# Returns
+
+- `p::EGMProblem`: The problem instance.
+
+# Examples
+
+```julia
+julia> mc = MarkovChain([0.6 0.4; 0.05 0.95], [-10.0, log(2.0)]);
+
+julia> R = 1.01;
+
+julia> p = EGMProblem(CRRAUtility(1.5), (a, z, e) -> R * a + exp(z),
+                      (a, z, e) -> R, 0.96, power_grid(16.0, 200); mc=mc);
+
+julia> p.dreward_dm(3.0, 0.0, 2.0)  # derivative(u, 3 - 2)
+1.0
+```
+"""
+function EGMProblem(u::AbstractUtility, transition, dtransition_da,
+                    beta::Real, a_grid::AbstractVector; kwargs...)
+    dreward_dm = (m, z, a) -> derivative(u, m - a)
+    foc_inv = (x, z, a) -> a + derivativeinv(u, x)
+    p = EGMProblem(dreward_dm, foc_inv, transition, dtransition_da,
+                   beta, a_grid; kwargs...)
+    a_min = p.a_grid[1]
+    for z in p.mc.state_values, e in p.shocks
+        if !(p.transition(a_min, z, e) - a_min >= 0)
+            throw(ArgumentError("lower bound of saving is not feasible: " *
+                                "transition(a_grid[1], z', e') - a_grid[1] " *
+                                "< 0 at z' = $z, e' = $e"))
+        end
+    end
+    return p
 end
 
 """
@@ -344,12 +409,10 @@ state reached from it (see `EGMProblem`).
 ```julia
 julia> mc = MarkovChain([0.6 0.4; 0.05 0.95], [-10.0, log(2.0)]);
 
-julia> R, gamma = 1.01, 1.5;
+julia> R = 1.01;
 
-julia> p = EGMProblem((a, z, e) -> R * a + exp(z), (a, z, e) -> R,
-                      0.96, power_grid(16.0, 200);
-                      u_prime=c -> c^(-gamma), u_prime_inv=x -> x^(-1 / gamma),
-                      mc=mc);
+julia> p = EGMProblem(CRRAUtility(1.5), (a, z, e) -> R * a + exp(z),
+                      (a, z, e) -> R, 0.96, power_grid(16.0, 200); mc=mc);
 
 julia> res = solve(p);
 
