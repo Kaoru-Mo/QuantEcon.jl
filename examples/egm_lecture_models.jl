@@ -30,7 +30,7 @@ cons(res, m, j) = m - res(m, j)
 
 # Largest relative Euler residual at interior choices, and whether the Euler
 # inequality holds where the constraint binds. For the reward u(m - a),
-# -r_a(m, z, a) equals dreward_dm(m, z, a).
+# -r_a(m, z, a) equals reward_m(m, z, a).
 function euler_check(p, res, ms)
     a_min = p.a_grid[1]
     z_vals, P = p.mc.state_values, p.mc.p
@@ -41,11 +41,11 @@ function euler_check(p, res, ms)
         for k in eachindex(z_vals), l in eachindex(p.shocks)
             e = p.shocks[l]
             m_next = p.transition(a, z_vals[k], e)
-            rhs += P[j, k] * p.weights[l] * p.dtransition_da(a, z_vals[k], e) *
-                   p.dreward_dm(m_next, z_vals[k], res(m_next, k))
+            rhs += P[j, k] * p.weights[l] * p.transition_a(a, z_vals[k], e) *
+                   p.reward_m(m_next, z_vals[k], res(m_next, k))
         end
         rhs *= p.beta
-        lhs = p.dreward_dm(m, z_vals[j], a)
+        lhs = p.reward_m(m, z_vals[j], a)
         if a > a_min + 1e-10
             worst = max(worst, abs(lhs - rhs) / lhs)
         else
@@ -82,9 +82,9 @@ end
 let alpha = 0.65, beta = 0.95
     shocks = exp.(0.0 .+ 0.1 .* randn(MersenneTwister(42), 250))
     transition = (a, z, e) -> a^alpha * e
-    dtransition_da = (a, z, e) -> alpha * a^(alpha - 1) * e
+    transition_a = (a, z, e) -> alpha * a^(alpha - 1) * e
     a_grid = range(1e-6, 4.0, length=200)
-    p = EGMProblem(LogUtility(), transition, dtransition_da, beta, a_grid;
+    p = EGMProblem(LogUtility(), transition, transition_a, beta, a_grid;
                    shocks=shocks)
     res = solve(p)
     report("1. Optimal Growth II (log utility)", res)
@@ -93,7 +93,7 @@ let alpha = 0.65, beta = 0.95
     @printf("  max |c(y) - (1 - alpha beta) y| = %.2e\n", err)
 
     # exercise in the lecture: CRRA utility
-    p = EGMProblem(CRRAUtility(1.5), transition, dtransition_da, beta, a_grid;
+    p = EGMProblem(CRRAUtility(1.5), transition, transition_a, beta, a_grid;
                    shocks=shocks)
     res = solve(p)
     report("   Optimal Growth II (CRRA, gamma = 1.5)", res)

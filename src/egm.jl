@@ -11,7 +11,7 @@ https://julia.quantecon.org/dynamic_programming/egm_policy_iter.html
 =#
 
 @doc raw"""
-    EGMProblem{TDR,TFI,TT,TDT,TMC,TE}
+    EGMProblem{TRM,TFI,TT,TTA,TMC,TE}
 
 Dynamic programming problem that can be solved by the endogenous grid method.
 In the endogenous state `m` and the exogenous state `z`, the agent chooses an
@@ -52,21 +52,21 @@ a tuple, for example a pair of a return shock and an income shock.
 
 # Fields
 
-- `dreward_dm::TDR`: Derivative of the reward with respect to `m`, called as `dreward_dm(m, z, a)`.
+- `reward_m::TRM`: Partial derivative of the reward `r` with respect to `m`, called as `reward_m(m, z, a)`.
 - `foc_inv::TFI`: Inverse of the first-order condition, called as `foc_inv(x, z, a)`; returns the `m` at which `-r_a(m, z, a) = x`.
 - `transition::TT`: Next period state, called as `transition(a, z', e')`.
-- `dtransition_da::TDT`: Derivative of `transition` with respect to `a`, called as `dtransition_da(a, z', e')`.
+- `transition_a::TTA`: Partial derivative of the transition with respect to `a`, called as `transition_a(a, z', e')`.
 - `beta::Float64`: Discount factor.
 - `a_grid::Vector{Float64}`: Increasing grid for the action. `a_grid[1]` is its lower bound.
 - `mc::TMC`: Markov chain of the exogenous state. Its state values are passed to the functions as `z` and `z'`.
 - `shocks::Vector{TE}`: Nodes of the IID shock. Each element is a number or a tuple.
 - `weights::Vector{Float64}`: Weights of the nodes, summing to one.
 """
-struct EGMProblem{TDR,TFI,TT,TDT,TMC<:MarkovChain,TE}
-    dreward_dm::TDR
+struct EGMProblem{TRM,TFI,TT,TTA,TMC<:MarkovChain,TE}
+    reward_m::TRM
     foc_inv::TFI
     transition::TT
-    dtransition_da::TDT
+    transition_a::TTA
     beta::Float64
     a_grid::Vector{Float64}
     mc::TMC
@@ -75,7 +75,7 @@ struct EGMProblem{TDR,TFI,TT,TDT,TMC<:MarkovChain,TE}
 end
 
 """
-    EGMProblem(dreward_dm, foc_inv, transition, dtransition_da, beta, a_grid;
+    EGMProblem(reward_m, foc_inv, transition, transition_a, beta, a_grid;
                mc, shocks, weights)
 
 Construct an `EGMProblem` from the derivatives of the reward and the
@@ -83,21 +83,21 @@ transition, the discount factor and the grid for the action.
 
 # Arguments
 
-- `dreward_dm`: Derivative of the reward with respect to `m`, called as `dreward_dm(m, z, a)`. It must be positive (possibly infinite).
+- `reward_m`: Partial derivative of the reward `r` with respect to `m`, called as `reward_m(m, z, a)`. It must be positive (possibly infinite).
 - `foc_inv`: Inverse of the first-order condition, called as `foc_inv(x, z, a)`; returns the `m` at which `-r_a(m, z, a) = x`.
 - `transition`: Next period state, called as `transition(a, z', e')`.
-- `dtransition_da`: Derivative of `transition` with respect to `a`, called as `dtransition_da(a, z', e')`.
+- `transition_a`: Partial derivative of the transition with respect to `a`, called as `transition_a(a, z', e')`.
 - `beta::Real`: Discount factor.
 - `a_grid::AbstractVector`: Increasing grid for the action. `a_grid[1]` is its lower bound, for example `-b` for a borrowing limit `b`.
 - `;mc::MarkovChain`: Markov chain of the exogenous state. The default is a chain with the single state `0.0`.
-- `;shocks::AbstractVector([0.0])`: Nodes of the IID shock. Each element is passed to `transition` and `dtransition_da` as is, so it can be a tuple when there are several shocks.
+- `;shocks::AbstractVector([0.0])`: Nodes of the IID shock. Each element is passed to `transition` and `transition_a` as is, so it can be a tuple when there are several shocks.
 - `;weights::AbstractVector`: Weights of the nodes. The default is equal weights.
 
 # Returns
 
 - `p::EGMProblem`: The problem instance.
 """
-function EGMProblem(dreward_dm, foc_inv, transition, dtransition_da,
+function EGMProblem(reward_m, foc_inv, transition, transition_a,
                     beta::Real, a_grid::AbstractVector;
                     mc::MarkovChain=MarkovChain(ones(1, 1), [0.0]),
                     shocks::AbstractVector=[0.0],
@@ -112,26 +112,26 @@ function EGMProblem(dreward_dm, foc_inv, transition, dtransition_da,
     if length(a) < 2 || !all(diff(a) .> 0)
         throw(ArgumentError("a_grid must be increasing with at least two points"))
     end
-    return EGMProblem(dreward_dm, foc_inv, transition, dtransition_da,
+    return EGMProblem(reward_m, foc_inv, transition, transition_a,
                       Float64(beta), a, mc, e, w)
 end
 
 """
-    EGMProblem(transition, dtransition_da, beta, a_grid;
+    EGMProblem(transition, transition_a, beta, a_grid;
                u_prime, u_prime_inv, mc, shocks, weights)
 
 Construct an `EGMProblem` for consumption and saving, with the reward
 `u(m - a)`: the consumption is `m - a` and the action `a` is saving. The
-derivative of the reward is `dreward_dm = (m, z, a) -> u_prime(m - a)` and the
+derivative of the reward is `reward_m = (m, z, a) -> u_prime(m - a)` and the
 inverse of the first-order condition is
 `foc_inv = (x, z, a) -> a + u_prime_inv(x)`. For a utility type such as
 `LogUtility` or `CRRAUtility`, the method `EGMProblem(u, transition,
-dtransition_da, beta, a_grid)` can be used instead.
+transition_a, beta, a_grid)` can be used instead.
 
 # Arguments
 
 - `transition`: Next period state, called as `transition(a, z', e')`.
-- `dtransition_da`: Derivative of `transition` with respect to `a`, called as `dtransition_da(a, z', e')`.
+- `transition_a`: Partial derivative of the transition with respect to `a`, called as `transition_a(a, z', e')`.
 - `beta::Real`: Discount factor.
 - `a_grid::AbstractVector`: Increasing grid for saving. `a_grid[1]` is its lower bound, for example `-b` for a borrowing limit `b`.
 - `;u_prime`: Marginal utility, called as `u_prime(c)`. Required.
@@ -156,25 +156,25 @@ julia> p = EGMProblem((a, z, e) -> R * a + exp(z), (a, z, e) -> R,
                       u_prime=c -> c^(-gamma), u_prime_inv=x -> x^(-1 / gamma),
                       mc=mc);
 
-julia> p.dreward_dm(3.0, 0.0, 2.0)  # u'(3 - 2)
+julia> p.reward_m(3.0, 0.0, 2.0)  # u'(3 - 2)
 1.0
 ```
 """
-function EGMProblem(transition, dtransition_da, beta::Real,
+function EGMProblem(transition, transition_a, beta::Real,
                     a_grid::AbstractVector; u_prime, u_prime_inv, kwargs...)
-    dreward_dm = (m, z, a) -> u_prime(m - a)
+    reward_m = (m, z, a) -> u_prime(m - a)
     foc_inv = (x, z, a) -> a + u_prime_inv(x)
-    return EGMProblem(dreward_dm, foc_inv, transition, dtransition_da,
+    return EGMProblem(reward_m, foc_inv, transition, transition_a,
                       beta, a_grid; kwargs...)
 end
 
 """
-    EGMProblem(u, transition, dtransition_da, beta, a_grid; mc, shocks, weights)
+    EGMProblem(u, transition, transition_a, beta, a_grid; mc, shocks, weights)
 
 Construct an `EGMProblem` for consumption and saving from a utility type, with
 the reward `u(m - a)`: the consumption is `m - a` and the action `a` is
 saving. The derivative of the reward is
-`dreward_dm = (m, z, a) -> derivative(u, m - a)` and the inverse of the
+`reward_m = (m, z, a) -> derivative(u, m - a)` and the inverse of the
 first-order condition is `foc_inv = (x, z, a) -> a + derivativeinv(u, x)`.
 
 Since the utility types extend `u` linearly below `1e-10`, `derivative(u, c)`
@@ -189,7 +189,7 @@ throws an `ArgumentError` otherwise.
 
 - `u::AbstractUtility`: Utility function, such as `LogUtility()` or `CRRAUtility(gamma)`. The methods `derivative(u, c)` and `derivativeinv(u, x)` must be defined for it.
 - `transition`: Next period state, called as `transition(a, z', e')`.
-- `dtransition_da`: Derivative of `transition` with respect to `a`, called as `dtransition_da(a, z', e')`.
+- `transition_a`: Partial derivative of the transition with respect to `a`, called as `transition_a(a, z', e')`.
 - `beta::Real`: Discount factor.
 - `a_grid::AbstractVector`: Increasing grid for saving. `a_grid[1]` is its lower bound, for example `-b` for a borrowing limit `b`.
 - `;mc::MarkovChain`: Markov chain of the exogenous state. The default is a chain with the single state `0.0`.
@@ -210,15 +210,15 @@ julia> R = 1.01;
 julia> p = EGMProblem(CRRAUtility(1.5), (a, z, e) -> R * a + exp(z),
                       (a, z, e) -> R, 0.96, power_grid(16.0, 200); mc=mc);
 
-julia> p.dreward_dm(3.0, 0.0, 2.0)  # derivative(u, 3 - 2)
+julia> p.reward_m(3.0, 0.0, 2.0)  # derivative(u, 3 - 2)
 1.0
 ```
 """
-function EGMProblem(u::AbstractUtility, transition, dtransition_da,
+function EGMProblem(u::AbstractUtility, transition, transition_a,
                     beta::Real, a_grid::AbstractVector; kwargs...)
-    dreward_dm = (m, z, a) -> derivative(u, m - a)
+    reward_m = (m, z, a) -> derivative(u, m - a)
     foc_inv = (x, z, a) -> a + derivativeinv(u, x)
-    p = EGMProblem(dreward_dm, foc_inv, transition, dtransition_da,
+    p = EGMProblem(reward_m, foc_inv, transition, transition_a,
                    beta, a_grid; kwargs...)
     a_min = p.a_grid[1]
     for z in p.mc.state_values, e in p.shocks
@@ -283,14 +283,14 @@ function _egm_check_feasible(p::EGMProblem)
     for z in p.mc.state_values, e in p.shocks
         m_next = p.transition(a_min, z, e)
         d = try
-            p.dreward_dm(m_next, z, a_min)
+            p.reward_m(m_next, z, a_min)
         catch err
             err isa InterruptException && rethrow()
             nothing
         end
         if !(d isa Real && !isnan(d) && d > 0)
             throw(ArgumentError("lower bound of the action is not feasible: " *
-                                "dreward_dm(transition(a_min, z', e'), z', " *
+                                "reward_m(transition(a_min, z', e'), z', " *
                                 "a_min) is not positive at " *
                                 "z' = $z, e' = $e"))
         end
@@ -352,7 +352,7 @@ function egm_step(p::EGMProblem, m_in::AbstractMatrix, a_in::AbstractMatrix)
     z_vals, P = p.mc.state_values, p.mc.p
     n_a, n_z, n_e = length(p.a_grid), length(z_vals), length(p.shocks)
 
-    # q[i, k] = E_e[dtransition_da(a_i, z_k, e) dreward_dm(m', z_k, sigma(m', z_k))]
+    # q[i, k] = E_e[transition_a(a_i, z_k, e) reward_m(m', z_k, sigma(m', z_k))]
     # with m' = transition(a_i, z_k, e)
     q = zeros(n_a, n_z)
     for k in 1:n_z
@@ -365,8 +365,8 @@ function egm_step(p::EGMProblem, m_in::AbstractMatrix, a_in::AbstractMatrix)
                 e_next = p.shocks[l]
                 m_next = p.transition(a, z_next, e_next)
                 a_next = _egm_interp(m_k, a_k, m_next)
-                acc += p.weights[l] * p.dtransition_da(a, z_next, e_next) *
-                       p.dreward_dm(m_next, z_next, a_next)
+                acc += p.weights[l] * p.transition_a(a, z_next, e_next) *
+                       p.reward_m(m_next, z_next, a_next)
             end
             q[i, k] = acc
         end

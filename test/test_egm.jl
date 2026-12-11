@@ -67,18 +67,18 @@
         # income 0.5 cannot repay the interest on a debt of 60 at r = 0.01:
         # consumption is negative, so the marginal reward is negative (log)
         p_loose_egm = ifp_egm(; gamma=1.0, b=60.0, mc=mc_loose_egm)
-        @test p_loose_egm.dreward_dm(
+        @test p_loose_egm.reward_m(
             p_loose_egm.transition(-60.0, log(0.5), 0.0), log(0.5), -60.0) < 0
         @test_throws ArgumentError solve(p_loose_egm)
         # ... or the marginal reward throws a DomainError (CRRA)
         p_loose_egm = ifp_egm(; gamma=1.5, b=60.0, mc=mc_loose_egm)
-        @test_throws DomainError p_loose_egm.dreward_dm(
+        @test_throws DomainError p_loose_egm.reward_m(
             p_loose_egm.transition(-60.0, log(0.5), 0.0), log(0.5), -60.0)
         @test_throws ArgumentError solve(p_loose_egm)
         # zero consumption next period gives an infinite marginal utility,
         # which is allowed
         p_cake_egm = ifp_egm(; R=1.0, gamma=1.0, y=z -> 0.0)
-        @test p_cake_egm.dreward_dm(
+        @test p_cake_egm.reward_m(
             p_cake_egm.transition(0.0, 0.0, 0.0), 0.0, 0.0) == Inf
         @test QuantEcon._egm_check_feasible(p_cake_egm) === nothing
         # NaN is not allowed
@@ -99,10 +99,10 @@
         @test p_egm.a_grid == collect(range(0.0, 16.0, length=200))
         @test p_egm.shocks == [0.0]
         @test p_egm.weights == [1.0]
-        @test p_egm.dreward_dm(3.0, 0.0, 2.0) ≈ 1.0                # u'(3 - 2)
+        @test p_egm.reward_m(3.0, 0.0, 2.0) ≈ 1.0                # u'(3 - 2)
         @test p_egm.foc_inv(8.0, 0.0, 2.0) ≈ 2.0 + 8.0^(-1 / 1.5)  # a + u'^{-1}(x)
         @test p_egm.transition(2.0, log(0.5), 0.0) ≈ 1.01 * 2.0 + 0.5
-        @test p_egm.dtransition_da(2.0, log(0.5), 0.0) == 1.01
+        @test p_egm.transition_a(2.0, log(0.5), 0.0) == 1.01
     end
 
     @testset "constructor from a utility type" begin
@@ -110,7 +110,7 @@
         for gamma_egm in (1.0, 1.5)
             u_egm = u_type_egm(gamma_egm)
             p_egm = ifp_egm(; gamma=gamma_egm, mc=mc_u_egm, utype=true)
-            @test p_egm.dreward_dm(3.0, 0.0, 2.5) == derivative(u_egm, 0.5)
+            @test p_egm.reward_m(3.0, 0.0, 2.5) == derivative(u_egm, 0.5)
             @test p_egm.foc_inv(2.0, 0.0, 1.0) == 1.0 + derivativeinv(u_egm, 2.0)
             @test p_egm.mc === mc_u_egm
             @test p_egm.shocks == [0.0]
@@ -162,7 +162,7 @@
     end
 
     @testset "general reward: optimal growth with log utility" begin
-        # reward log(m - a) given through dreward_dm and foc_inv directly
+        # reward log(m - a) given through reward_m and foc_inv directly
         alpha_egm, beta_egm = 0.4, 0.96
         shocks_egm = exp.(0.1 .* randn(MersenneTwister(1234), 250))
         p_egm = EGMProblem((m, z, a) -> 1 / (m - a), (x, z, a) -> a + 1 / x,
@@ -231,7 +231,7 @@
 
     # Largest relative Euler residual at interior choices, and whether the
     # Euler inequality holds where the constraint binds. For the reward
-    # u(m - a), -r_a(m, z, a) equals dreward_dm(m, z, a).
+    # u(m - a), -r_a(m, z, a) equals reward_m(m, z, a).
     function euler_check_egm(p, res, ms)
         a_min = p.a_grid[1]
         z_vals, P = p.mc.state_values, p.mc.p
@@ -242,11 +242,11 @@
             for k in eachindex(z_vals), l in eachindex(p.shocks)
                 e = p.shocks[l]
                 m_next = p.transition(a, z_vals[k], e)
-                rhs += P[j, k] * p.weights[l] * p.dtransition_da(a, z_vals[k], e) *
-                       p.dreward_dm(m_next, z_vals[k], res(m_next, k))
+                rhs += P[j, k] * p.weights[l] * p.transition_a(a, z_vals[k], e) *
+                       p.reward_m(m_next, z_vals[k], res(m_next, k))
             end
             rhs *= p.beta
-            lhs = p.dreward_dm(m, z_vals[j], a)
+            lhs = p.reward_m(m, z_vals[j], a)
             if a > a_min + 1e-10
                 worst = max(worst, abs(lhs - rhs) / lhs)
             else
