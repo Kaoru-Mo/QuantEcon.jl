@@ -13,8 +13,11 @@ const R_cmp, beta_cmp, gamma_cmp = 1.01, 0.96, 1.5
 const mc_cmp = MarkovChain([0.6 0.4; 0.05 0.95], [log(0.5), log(2.0)])
 
 # --- EGM ---------------------------------------------------------------
-p = ifp_problem(; R=R_cmp, beta=beta_cmp, gamma=gamma_cmp, mc=mc_cmp,
-                s_grid=power_grid(16.0, 200))
+# m は手元の現金，行動 a は貯蓄で，m' = R a + y(z')
+p = EGMProblem((a, z, e) -> R_cmp * a + exp(z), (a, z, e) -> R_cmp,
+               beta_cmp, power_grid(16.0, 200);
+               u_prime=c -> c^(-gamma_cmp), u_prime_inv=x -> x^(-1 / gamma_cmp),
+               mc=mc_cmp)
 
 # --- 求根による time iteration（固定した資産の格子の上で解く） ----------
 function K_root(c::Matrix{Float64}, grid::Vector{Float64}, P, y_vals)
@@ -55,7 +58,7 @@ P, y_vals = mc_cmp.p, exp.(mc_cmp.state_values)
 # 1 回目はコンパイルを含むので，2 回目の時間を測る
 solve(p); solve_root(grid, P, y_vals)
 t0 = time()
-sol = solve(p)
+res = solve(p)
 t_egm = time() - t0
 t0 = time()
 c_root, it_root = solve_root(grid, P, y_vals)
@@ -65,13 +68,13 @@ t_root = time() - t0
 max_diff = 0.0
 for j in 1:2, a in range(0.05, 15.0, length=300)
     global max_diff = max(max_diff,
-        abs(sol(a, j) - QuantEcon._egm_interp(grid, view(c_root, :, j), a)))
+        abs((a - res(a, j)) - QuantEcon._egm_interp(grid, view(c_root, :, j), a)))
 end
 
-@printf("EGM            : %3d iterations, %.4f seconds\n", sol.num_iter, t_egm)
+@printf("EGM            : %3d iterations, %.4f seconds\n", res.num_iter, t_egm)
 @printf("root finding   : %3d iterations, %.4f seconds\n", it_root, t_root)
 @printf("speed ratio    : %.1f\n", t_root / t_egm)
 @printf("max difference in consumption: %.2e\n", max_diff)
-# 借入制約が効く範囲の上端は，内生格子の 2 番目の点
+# 借入制約が効く範囲の上端は，内生格子の最初の点
 @printf("constraint binds for a <= %.3f (bad state), %.3f (good state)\n",
-        sol.x[2, 1], sol.x[2, 2])
+        res.m[1, 1], res.m[1, 2])

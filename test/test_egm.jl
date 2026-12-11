@@ -1,5 +1,21 @@
 @testset "Testing egm.jl" begin
 
+    # Marginal utility and its inverse for log (gamma = 1) and CRRA utility
+    u_pair_egm(gamma) = gamma == 1 ? (c -> 1 / c, x -> 1 / x) :
+                                     (c -> c^(-gamma), x -> x^(-1 / gamma))
+
+    # Income fluctuation problem: m' = R a + y(z'), a >= -b
+    function ifp_egm(; R=1.01, beta=0.96, gamma=1.5,
+                     mc=MarkovChain([0.6 0.4; 0.05 0.95], [-10.0, log(2.0)]),
+                     y=exp, b=0.0, a_grid=range(-b, 16.0, length=200))
+        up, upi = u_pair_egm(gamma)
+        return EGMProblem((a, z, e) -> R * a + y(z), (a, z, e) -> R,
+                          beta, a_grid; u_prime=up, u_prime_inv=upi, mc=mc)
+    end
+
+    # Consumption m - a(m, z_j)
+    cons_egm(res, m, j) = m - res(m, j)
+
     @testset "interpolation" begin
         xs_egm, ys_egm = [0.0, 1.0, 2.0], [0.0, 1.0, 3.0]
         @test QuantEcon._egm_interp(xs_egm, ys_egm, 0.5) ≈ 0.5
@@ -17,75 +33,133 @@
     end
 
     @testset "constructor checks" begin
-        G_egm, Gs_egm = (s, z, e) -> s, (s, z, e) -> 1.0
-        @test_throws ArgumentError EGMProblem(LogUtility(), G_egm, Gs_egm,
+        T_egm, Ta_egm = (a, z, e) -> a, (a, z, e) -> 1.0
+        Dm_egm, Fi_egm = (m, z, a) -> 1 / (m - a), (x, z, a) -> a + 1 / x
+        @test_throws ArgumentError EGMProblem(Dm_egm, Fi_egm, T_egm, Ta_egm,
                                               0.9, [1.0, 0.5])
-        @test_throws ArgumentError EGMProblem(LogUtility(), G_egm, Gs_egm,
+        @test_throws ArgumentError EGMProblem(Dm_egm, Fi_egm, T_egm, Ta_egm,
+                                              0.9, [0.0])
+        @test_throws ArgumentError EGMProblem(Dm_egm, Fi_egm, T_egm, Ta_egm,
                                               0.9, [0.0, 1.0];
-                                              shock_vals=[1.0, 2.0],
-                                              shock_weights=[0.5, 0.6])
-        @test_throws ArgumentError ifp_problem(; R=1.1, beta=0.96)
-        @test_throws ArgumentError ifp_problem(; b=1.0, s_grid=0.0:0.1:16.0)
-        # income 0.5 cannot repay the interest on a debt of 60 at r = 0.01
-        p_loose_egm = ifp_problem(; gamma=1.0, b=60.0,
-            mc=MarkovChain([0.6 0.4; 0.05 0.95], log.([0.5, 1.0])))
+                                              shocks=[1.0, 2.0],
+                                              weights=[0.5, 0.6])
+        @test_throws ArgumentError EGMProblem(T_egm, Ta_egm, 0.9, [0.0, 1.0];
+                                              u_prime=c -> 1 / c,
+                                              u_prime_inv=x -> 1 / x,
+                                              shocks=[1.0, 2.0],
+                                              weights=[1.0])
+        # u_prime and u_prime_inv are required
+        @test_throws UndefKeywordError EGMProblem(T_egm, Ta_egm, 0.9, [0.0, 1.0];
+                                                  u_prime=c -> 1 / c)
+    end
+
+    @testset "feasibility check" begin
+        mc_loose_egm = MarkovChain([0.6 0.4; 0.05 0.95], log.([0.5, 1.0]))
+        # income 0.5 cannot repay the interest on a debt of 60 at r = 0.01:
+        # consumption is negative, so the marginal reward is negative (log)
+        p_loose_egm = ifp_egm(; gamma=1.0, b=60.0, mc=mc_loose_egm)
+        @test p_loose_egm.dreward_dm(
+            p_loose_egm.transition(-60.0, log(0.5), 0.0), log(0.5), -60.0) < 0
         @test_throws ArgumentError solve(p_loose_egm)
+        # ... or the marginal reward throws a DomainError (CRRA)
+        p_loose_egm = ifp_egm(; gamma=1.5, b=60.0, mc=mc_loose_egm)
+        @test_throws DomainError p_loose_egm.dreward_dm(
+            p_loose_egm.transition(-60.0, log(0.5), 0.0), log(0.5), -60.0)
+        @test_throws ArgumentError solve(p_loose_egm)
+        # zero consumption next period gives an infinite marginal utility,
+        # which is allowed
+        p_cake_egm = ifp_egm(; R=1.0, gamma=1.0, y=z -> 0.0)
+        @test p_cake_egm.dreward_dm(
+            p_cake_egm.transition(0.0, 0.0, 0.0), 0.0, 0.0) == Inf
+        @test QuantEcon._egm_check_feasible(p_cake_egm) === nothing
+        # NaN is not allowed
+        p_nan_egm = EGMProblem((m, z, a) -> NaN, (x, z, a) -> a + 1 / x,
+                               (a, z, e) -> a + 1.0, (a, z, e) -> 1.0,
+                               0.9, [0.0, 1.0])
+        @test_throws ArgumentError solve(p_nan_egm)
+        # a debt of 40 can be repaid
+        @test solve(ifp_egm(; gamma=1.0, b=40.0, mc=mc_loose_egm,
+                            a_grid=power_grid(16.0, 200; s_min=-40.0))).converged
     end
 
     @testset "fields" begin
         mc_f_egm = MarkovChain([0.6 0.4; 0.05 0.95], log.([0.5, 1.0]))
-        p_egm = ifp_problem(; mc=mc_f_egm)
+        p_egm = ifp_egm(; mc=mc_f_egm)
         @test p_egm.mc === mc_f_egm
         @test p_egm.beta == 0.96
-        @test p_egm.u isa CRRAUtility
-        @test ifp_problem(; gamma=1.0).u isa LogUtility
-        @test p_egm.shock_vals == [0.0]
-        @test p_egm.shock_weights == [1.0]
+        @test p_egm.a_grid == collect(range(0.0, 16.0, length=200))
+        @test p_egm.shocks == [0.0]
+        @test p_egm.weights == [1.0]
+        @test p_egm.dreward_dm(3.0, 0.0, 2.0) ≈ 1.0                # u'(3 - 2)
+        @test p_egm.foc_inv(8.0, 0.0, 2.0) ≈ 2.0 + 8.0^(-1 / 1.5)  # a + u'^{-1}(x)
+        @test p_egm.transition(2.0, log(0.5), 0.0) ≈ 1.01 * 2.0 + 0.5
+        @test p_egm.dtransition_da(2.0, log(0.5), 0.0) == 1.01
     end
 
-    @testset "optimal growth with log utility" begin
+    @testset "result" begin
+        p_egm = ifp_egm(; a_grid=power_grid(16.0, 200))
+        res_egm = solve(p_egm)
+        @test res_egm isa EGMResult
+        @test size(res_egm.m) == size(res_egm.a) == (200, 2)
+        @test all(res_egm.a[:, j] == p_egm.a_grid for j in 1:2)
+        # the constraint binds below the endogenous grid
+        @test res_egm(res_egm.m[1, 2] / 2, 2) == p_egm.a_grid[1]
+        @test res_egm(res_egm.m[10, 1], 1) ≈ p_egm.a_grid[10]
+        # egm_step maps the result to itself up to the tolerance
+        m_egm, a_egm = egm_step(p_egm, res_egm.m, res_egm.a)
+        @test maximum(abs.(m_egm .- res_egm.m)) < 1e-5
+        @test a_egm == res_egm.a
+        # the iteration limit
+        res_egm = solve(p_egm; max_iter=3)
+        @test !res_egm.converged
+        @test res_egm.num_iter == 3
+    end
+
+    @testset "general reward: optimal growth with log utility" begin
+        # reward log(m - a) given through dreward_dm and foc_inv directly
         alpha_egm, beta_egm = 0.4, 0.96
         shocks_egm = exp.(0.1 .* randn(MersenneTwister(1234), 250))
-        p_egm = EGMProblem(LogUtility(),
-                           (s, z, e) -> s^alpha_egm * e,
-                           (s, z, e) -> alpha_egm * s^(alpha_egm - 1) * e,
+        p_egm = EGMProblem((m, z, a) -> 1 / (m - a), (x, z, a) -> a + 1 / x,
+                           (a, z, e) -> a^alpha_egm * e,
+                           (a, z, e) -> alpha_egm * a^(alpha_egm - 1) * e,
                            beta_egm, range(1e-4, 4.0, length=120);
-                           shock_vals=shocks_egm)
-        sol_egm = solve(p_egm)
-        @test sol_egm.converged
-        x_egm, a_egm = sol_egm.x[2:end, 1], sol_egm.sigma[2:end, 1]
-        # analytical solution sigma(x) = (1 - alpha beta) x
-        @test maximum(abs.(a_egm .- (1 - alpha_egm * beta_egm) .* x_egm)) < 1e-4
+                           shocks=shocks_egm)
+        res_egm = solve(p_egm)
+        @test res_egm.converged
+        c_egm = res_egm.m[:, 1] .- res_egm.a[:, 1]
+        # analytical solution c(m) = (1 - alpha beta) m
+        @test maximum(abs.(c_egm .- (1 - alpha_egm * beta_egm) .* res_egm.m[:, 1])) < 1e-4
     end
 
     @testset "cake eating as a special case of the IFP" begin
         for gamma_egm in (1.0, 1.5)
             beta_egm = 0.94
-            p_egm = ifp_problem(; R=1.0, beta=beta_egm, gamma=gamma_egm,
-                                y=z -> 0.0)
-            sol_egm = solve(p_egm)
-            @test sol_egm.converged
-            # analytical solution c = (1 - beta^(1/gamma)) x
-            errs_egm = [abs(sol_egm(x, 1) - (1 - beta_egm^(1 / gamma_egm)) * x)
-                        for x in range(0.1, 15.0, length=50)]
+            p_egm = ifp_egm(; R=1.0, beta=beta_egm, gamma=gamma_egm,
+                            y=z -> 0.0)
+            res_egm = solve(p_egm)
+            @test res_egm.converged
+            # analytical solution c = (1 - beta^(1/gamma)) m
+            errs_egm = [abs(cons_egm(res_egm, m, 1) -
+                            (1 - beta_egm^(1 / gamma_egm)) * m)
+                        for m in range(0.1, 15.0, length=50)]
             @test maximum(errs_egm) < 1e-3
         end
     end
 
     @testset "Euler equation in the IFP" begin
         R_egm, gamma_egm = 1.01, 1.5
-        p_egm = ifp_problem(; s_grid=power_grid(16.0, 200))
-        sol_egm = solve(p_egm)
-        @test sol_egm.converged
+        p_egm = ifp_egm(; a_grid=power_grid(16.0, 200))
+        res_egm = solve(p_egm)
+        @test res_egm.converged
         P_egm, z_egm = p_egm.mc.p, p_egm.mc.state_values
         max_res_egm = 0.0
         ineq_ok_egm = true
-        for j in 1:2, a in range(0.01, 15.0, length=400)
-            c = sol_egm(a, j)
+        for j in 1:2, m in range(0.01, 15.0, length=400)
+            c = cons_egm(res_egm, m, j)
             rhs = p_egm.beta * R_egm * sum(P_egm[j, k] *
-                  sol_egm(R_egm * (a - c) + exp(z_egm[k]), k)^(-gamma_egm)
+                  cons_egm(res_egm, R_egm * (m - c) + exp(z_egm[k]), k)^(-gamma_egm)
                   for k in 1:2)
-            if c < a - 1e-10
+            if c < m - 1e-10
                 max_res_egm = max(max_res_egm,
                                   abs(c^(-gamma_egm) - rhs) / c^(-gamma_egm))
             else
@@ -98,35 +172,36 @@
 
     @testset "stochastic returns" begin
         zeta_egm = exp.(0.16 .* randn(MersenneTwister(0), 200))
-        p_egm = EGMProblem(CRRAUtility(1.5),
-                           (s, z, e) -> e * s + exp(z),
-                           (s, z, e) -> e,
+        up_egm, upi_egm = u_pair_egm(1.5)
+        p_egm = EGMProblem((a, z, e) -> e * a + exp(z), (a, z, e) -> e,
                            0.9, range(0.0, 30.0, length=200);
+                           u_prime=up_egm, u_prime_inv=upi_egm,
                            mc=MarkovChain([0.9 0.1; 0.1 0.9], [0.0, 0.5]),
-                           shock_vals=zeta_egm)
-        sol_egm = solve(p_egm)
-        @test sol_egm.converged
-        @test all(issorted(sol_egm.x[:, j]) for j in 1:2)
+                           shocks=zeta_egm)
+        res_egm = solve(p_egm)
+        @test res_egm.converged
+        @test all(issorted(res_egm.m[:, j]) for j in 1:2)
     end
 
     # Largest relative Euler residual at interior choices, and whether the
-    # Euler inequality holds where the constraint binds
-    function euler_check_egm(p, sol, xs)
-        s_min = p.s_grid[1]
+    # Euler inequality holds where the constraint binds. For the reward
+    # u(m - a), -r_a(m, z, a) equals dreward_dm(m, z, a).
+    function euler_check_egm(p, res, ms)
+        a_min = p.a_grid[1]
         z_vals, P = p.mc.state_values, p.mc.p
         worst, ineq_ok = 0.0, true
-        for j in eachindex(z_vals), x in xs
-            a = sol(x, j)
-            s = x - a
+        for j in eachindex(z_vals), m in ms
+            a = res(m, j)
             rhs = 0.0
-            for k in eachindex(z_vals), l in eachindex(p.shock_vals)
-                e = p.shock_vals[l]
-                rhs += P[j, k] * p.shock_weights[l] * p.Gamma_s(s, z_vals[k], e) *
-                       derivative(p.u, sol(p.Gamma(s, z_vals[k], e), k))
+            for k in eachindex(z_vals), l in eachindex(p.shocks)
+                e = p.shocks[l]
+                m_next = p.transition(a, z_vals[k], e)
+                rhs += P[j, k] * p.weights[l] * p.dtransition_da(a, z_vals[k], e) *
+                       p.dreward_dm(m_next, z_vals[k], res(m_next, k))
             end
             rhs *= p.beta
-            lhs = derivative(p.u, a)
-            if s > s_min + 1e-10
+            lhs = p.dreward_dm(m, z_vals[j], a)
+            if a > a_min + 1e-10
                 worst = max(worst, abs(lhs - rhs) / lhs)
             else
                 ineq_ok = ineq_ok && lhs >= rhs * (1 - 1e-9)
@@ -138,16 +213,17 @@
     @testset "borrowing limit" begin
         for b_egm in (1.0, 3.0)
             mc_b_egm = MarkovChain([0.6 0.4; 0.05 0.95], log.([0.5, 1.0]))
-            p_egm = ifp_problem(; gamma=1.0, mc=mc_b_egm, b=b_egm,
-                                s_grid=power_grid(16.0, 200; s_min=-b_egm))
-            sol_egm = solve(p_egm)
-            @test sol_egm.converged
-            @test all(sol_egm.x[1, :] .== -b_egm)
+            p_egm = ifp_egm(; gamma=1.0, mc=mc_b_egm, b=b_egm,
+                            a_grid=power_grid(16.0, 200; s_min=-b_egm))
+            res_egm = solve(p_egm)
+            @test res_egm.converged
+            @test all(res_egm.a[1, :] .== -b_egm)
             # spend down to the limit where the constraint binds
-            x_low_egm = (-b_egm + sol_egm.x[2, 1]) / 2
-            @test sol_egm(x_low_egm, 1) ≈ x_low_egm + b_egm
+            m_low_egm = (-b_egm + res_egm.m[1, 1]) / 2
+            @test res_egm(m_low_egm, 1) == -b_egm
+            @test cons_egm(res_egm, m_low_egm, 1) ≈ m_low_egm + b_egm
             worst_egm, ineq_ok_egm = euler_check_egm(
-                p_egm, sol_egm, range(-b_egm + 0.05, 15.0, length=300))
+                p_egm, res_egm, range(-b_egm + 0.05, 15.0, length=300))
             @test worst_egm < 1e-3
             @test ineq_ok_egm
         end
@@ -158,16 +234,17 @@
         zeta_egm = exp.(0.16 .* randn(rng_egm, 10))   # return shock
         eta_egm = randn(rng_egm, 10)                  # income shock
         pairs_egm = vec([(zeta, eta) for zeta in zeta_egm, eta in eta_egm])
-        p_egm = EGMProblem(CRRAUtility(1.5),
-                           (s, z, e) -> e[1] * s + exp(0.5 + 0.2 * e[2] + z),
-                           (s, z, e) -> e[1],
+        up_egm, upi_egm = u_pair_egm(1.5)
+        p_egm = EGMProblem((a, z, e) -> e[1] * a + exp(0.5 + 0.2 * e[2] + z),
+                           (a, z, e) -> e[1],
                            0.9, power_grid(40.0, 200);
+                           u_prime=up_egm, u_prime_inv=upi_egm,
                            mc=MarkovChain([0.9 0.1; 0.1 0.9], [0.0, 0.5]),
-                           shock_vals=pairs_egm)
-        sol_egm = solve(p_egm)
-        @test sol_egm.converged
+                           shocks=pairs_egm)
+        res_egm = solve(p_egm)
+        @test res_egm.converged
         worst_egm, ineq_ok_egm = euler_check_egm(
-            p_egm, sol_egm, range(0.1, 30.0, length=300))
+            p_egm, res_egm, range(0.1, 30.0, length=300))
         @test worst_egm < 1e-3
         @test ineq_ok_egm
     end
@@ -177,27 +254,27 @@
         # Optimal Growth II (Julia lecture): log utility, f(k) = k^alpha
         alpha_lec, beta_lec = 0.65, 0.95
         shocks_lec = exp.(0.1 .* randn(MersenneTwister(42), 250))
-        p_lec = EGMProblem(LogUtility(),
-                           (s, z, e) -> s^alpha_lec * e,
-                           (s, z, e) -> alpha_lec * s^(alpha_lec - 1) * e,
+        p_lec = EGMProblem((a, z, e) -> a^alpha_lec * e,
+                           (a, z, e) -> alpha_lec * a^(alpha_lec - 1) * e,
                            beta_lec, range(1e-6, 4.0, length=200);
-                           shock_vals=shocks_lec)
-        sol_lec = solve(p_lec)
-        @test sol_lec.converged
-        errs_lec = [abs(sol_lec(y, 1) - (1 - alpha_lec * beta_lec) * y)
+                           u_prime=c -> 1 / c, u_prime_inv=x -> 1 / x,
+                           shocks=shocks_lec)
+        res_lec = solve(p_lec)
+        @test res_lec.converged
+        errs_lec = [abs(cons_egm(res_lec, y, 1) - (1 - alpha_lec * beta_lec) * y)
                     for y in range(0.05, 4.0, length=100)]
         @test maximum(errs_lec) < 1e-4
 
         # IFP III (Python lecture): values from the NumPy reference
         # implementation of the same algorithm
-        sol_lec = solve(ifp_problem(; s_grid=power_grid(16.0, 200)))
-        @test sol_lec.num_iter == 79
+        res_lec = solve(ifp_egm(; a_grid=power_grid(16.0, 200)))
+        @test res_lec.num_iter == 79
         ref_lec = [0.15296134945366843 0.3388851397592786;
                    0.2984629603484307 0.6310622198980002;
                    1.1888533426812482 1.6349370696860877;
                    1.8632328685900803 2.15840662211809]
-        for (i, a) in enumerate((0.5, 1.0, 5.0, 10.0)), j in 1:2
-            @test sol_lec(a, j) ≈ ref_lec[i, j] atol=1e-6
+        for (i, m) in enumerate((0.5, 1.0, 5.0, 10.0)), j in 1:2
+            @test cons_egm(res_lec, m, j) ≈ ref_lec[i, j] atol=1e-6
         end
 
         # Optimal Savings III (Julia lecture): log utility, income 0.5 and
@@ -212,11 +289,11 @@
                     1.4865142607860091 1.5415297549775842;
                     1.856071234825249 1.8975335816424832]
         for (b_lec, refb_lec) in ((0.0, ref0_lec), (1.0, ref1_lec))
-            sol_lec = solve(ifp_problem(; gamma=1.0, mc=mc_lec, b=b_lec,
-                            s_grid=power_grid(16.0, 200; s_min=-b_lec)))
-            @test sol_lec.converged
-            for (i, x) in enumerate((0.0, 1.0, 5.0, 10.0)), j in 1:2
-                @test sol_lec(x, j) ≈ refb_lec[i, j] atol=1e-6
+            res_lec = solve(ifp_egm(; gamma=1.0, mc=mc_lec, b=b_lec,
+                            a_grid=power_grid(16.0, 200; s_min=-b_lec)))
+            @test res_lec.converged
+            for (i, m) in enumerate((0.0, 1.0, 5.0, 10.0)), j in 1:2
+                @test cons_egm(res_lec, m, j) ≈ refb_lec[i, j] atol=1e-6
             end
         end
 
@@ -225,16 +302,18 @@
         gamma_lec, ar_lec, br_lec, ay_lec, by_lec = 1.5, 0.16, 0.0, 0.2, 0.5
         rng_lec = MersenneTwister(1234)
         eta_lec, zeta_lec = randn(rng_lec, 20), randn(rng_lec, 20)
-        p_lec = EGMProblem(CRRAUtility(gamma_lec),
-            (s, z, e) -> exp(ar_lec * e[1] + br_lec) * s + exp(ay_lec * e[2] + z * by_lec),
-            (s, z, e) -> exp(ar_lec * e[1] + br_lec),
+        up_lec, upi_lec = u_pair_egm(gamma_lec)
+        p_lec = EGMProblem(
+            (a, z, e) -> exp(ar_lec * e[1] + br_lec) * a + exp(ay_lec * e[2] + z * by_lec),
+            (a, z, e) -> exp(ar_lec * e[1] + br_lec),
             0.96, power_grid(100.0, 200);
+            u_prime=up_lec, u_prime_inv=upi_lec,
             mc=MarkovChain([0.9 0.1; 0.1 0.9], [0.0, 1.0]),
-            shock_vals=vec([(zeta, eta) for zeta in zeta_lec, eta in eta_lec]))
-        sol_lec = solve(p_lec)
-        @test sol_lec.converged
+            shocks=vec([(zeta, eta) for zeta in zeta_lec, eta in eta_lec]))
+        res_lec = solve(p_lec)
+        @test res_lec.converged
         worst_lec, ineq_ok_lec = euler_check_egm(
-            p_lec, sol_lec, range(0.05, 60.0, length=200))
+            p_lec, res_lec, range(0.05, 60.0, length=200))
         @test worst_lec < 5e-3
         @test ineq_ok_lec
     end

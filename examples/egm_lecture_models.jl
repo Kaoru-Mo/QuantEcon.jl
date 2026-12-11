@@ -13,24 +13,42 @@ using QuantEcon
 using Printf
 using Random
 
+# Marginal utility and its inverse for log (gamma = 1) and CRRA utility
+u_pair(gamma) = gamma == 1 ? (c -> 1 / c, x -> 1 / x) :
+                             (c -> c^(-gamma), x -> x^(-1 / gamma))
+
+# Income fluctuation problem: m' = R a + y(z'), a >= -b, where m is cash on
+# hand and a is saving
+function ifp(; R=1.01, beta=0.96, gamma=1.5,
+             mc=MarkovChain([0.6 0.4; 0.05 0.95], [-10.0, log(2.0)]),
+             y=exp, b=0.0, a_grid=range(-b, 16.0, length=200))
+    up, upi = u_pair(gamma)
+    return EGMProblem((a, z, e) -> R * a + y(z), (a, z, e) -> R, beta, a_grid;
+                      u_prime=up, u_prime_inv=upi, mc=mc)
+end
+
+# Consumption m - a(m, z_j)
+cons(res, m, j) = m - res(m, j)
+
 # Largest relative Euler residual at interior choices, and whether the Euler
-# inequality holds where the constraint binds
-function euler_check(p, sol, xs)
-    s_min = p.s_grid[1]
+# inequality holds where the constraint binds. For the reward u(m - a),
+# -r_a(m, z, a) equals dreward_dm(m, z, a).
+function euler_check(p, res, ms)
+    a_min = p.a_grid[1]
     z_vals, P = p.mc.state_values, p.mc.p
     worst, ineq_ok = 0.0, true
-    for j in eachindex(z_vals), x in xs
-        a = sol(x, j)
-        s = x - a
+    for j in eachindex(z_vals), m in ms
+        a = res(m, j)
         rhs = 0.0
-        for k in eachindex(z_vals), l in eachindex(p.shock_vals)
-            e = p.shock_vals[l]
-            rhs += P[j, k] * p.shock_weights[l] * p.Gamma_s(s, z_vals[k], e) *
-                   derivative(p.u, sol(p.Gamma(s, z_vals[k], e), k))
+        for k in eachindex(z_vals), l in eachindex(p.shocks)
+            e = p.shocks[l]
+            m_next = p.transition(a, z_vals[k], e)
+            rhs += P[j, k] * p.weights[l] * p.dtransition_da(a, z_vals[k], e) *
+                   p.dreward_dm(m_next, z_vals[k], res(m_next, k))
         end
         rhs *= p.beta
-        lhs = derivative(p.u, a)
-        if s > s_min + 1e-10
+        lhs = p.dreward_dm(m, z_vals[j], a)
+        if a > a_min + 1e-10
             worst = max(worst, abs(lhs - rhs) / lhs)
         else
             ineq_ok = ineq_ok && lhs >= rhs * (1 - 1e-9)
@@ -39,59 +57,63 @@ function euler_check(p, sol, xs)
     return worst, ineq_ok
 end
 
-function report(name, sol)
-    @printf("%s\n  converged: %s, iterations: %d\n", name, sol.converged,
-            sol.num_iter)
+function report(name, res)
+    @printf("%s\n  converged: %s, iterations: %d\n", name, res.converged,
+            res.num_iter)
 end
 
-function print_policy(sol, xs, labels)
-    @printf("  %8s", "x")
+# Consumption on the endogenous states ms
+function print_policy(res, ms, labels)
+    @printf("  %8s", "m")
     for lab in labels
         @printf("  %12s", lab)
     end
     println()
-    for x in xs
-        @printf("  %8.2f", x)
+    for m in ms
+        @printf("  %8.2f", m)
         for j in eachindex(labels)
-            @printf("  %12.4f", sol(x, j))
+            @printf("  %12.4f", cons(res, m, j))
         end
         println()
     end
 end
 
 # == 1. Optimal Growth II =================================================
-# x' = f(s) xi' with f(k) = k^alpha, log utility, lognormal shocks
+# m' = f(a) xi' with f(k) = k^alpha, log utility, lognormal shocks; the
+# action a is the capital stock
 let alpha = 0.65, beta = 0.95
     shocks = exp.(0.0 .+ 0.1 .* randn(MersenneTwister(42), 250))
-    Gamma = (s, z, e) -> s^alpha * e
-    Gamma_s = (s, z, e) -> alpha * s^(alpha - 1) * e
-    s_grid = range(1e-6, 4.0, length=200)
-    p = EGMProblem(LogUtility(), Gamma, Gamma_s, beta, s_grid;
-                   shock_vals=shocks)
-    sol = solve(p)
-    report("1. Optimal Growth II (log utility)", sol)
-    err = maximum(abs(sol(y, 1) - (1 - alpha * beta) * y)
+    transition = (a, z, e) -> a^alpha * e
+    dtransition_da = (a, z, e) -> alpha * a^(alpha - 1) * e
+    a_grid = range(1e-6, 4.0, length=200)
+    up, upi = u_pair(1.0)
+    p = EGMProblem(transition, dtransition_da, beta, a_grid;
+                   u_prime=up, u_prime_inv=upi, shocks=shocks)
+    res = solve(p)
+    report("1. Optimal Growth II (log utility)", res)
+    err = maximum(abs(cons(res, y, 1) - (1 - alpha * beta) * y)
                   for y in range(0.05, 4.0, length=200))
-    @printf("  max |sigma(y) - (1 - alpha beta) y| = %.2e\n", err)
+    @printf("  max |c(y) - (1 - alpha beta) y| = %.2e\n", err)
 
     # exercise in the lecture: CRRA utility
-    p = EGMProblem(CRRAUtility(1.5), Gamma, Gamma_s, beta, s_grid;
-                   shock_vals=shocks)
-    sol = solve(p)
-    report("   Optimal Growth II (CRRA, gamma = 1.5)", sol)
-    worst, _ = euler_check(p, sol, range(0.05, 3.5, length=100))
+    up, upi = u_pair(1.5)
+    p = EGMProblem(transition, dtransition_da, beta, a_grid;
+                   u_prime=up, u_prime_inv=upi, shocks=shocks)
+    res = solve(p)
+    report("   Optimal Growth II (CRRA, gamma = 1.5)", res)
+    worst, _ = euler_check(p, res, range(0.05, 3.5, length=100))
     @printf("  max Euler residual = %.2e\n", worst)
 end
 
 # == 2. Income Fluctuation Problem III ====================================
 # a' = R (a - c) + y(z'), CRRA utility, two-state Markov income
 let
-    p = ifp_problem(; s_grid=power_grid(16.0, 200))   # lecture defaults
-    sol = solve(p)
-    report("2. Income Fluctuation Problem III", sol)
-    worst, ineq_ok = euler_check(p, sol, range(0.01, 15.0, length=300))
+    p = ifp(; a_grid=power_grid(16.0, 200))   # lecture defaults
+    res = solve(p)
+    report("2. Income Fluctuation Problem III", res)
+    worst, ineq_ok = euler_check(p, res, range(0.01, 15.0, length=300))
     @printf("  max Euler residual = %.2e, inequality holds: %s\n", worst, ineq_ok)
-    print_policy(sol, (0.5, 1.0, 5.0, 10.0), ("bad state", "good state"))
+    print_policy(res, (0.5, 1.0, 5.0, 10.0), ("bad state", "good state"))
 end
 
 # == 3. Income Fluctuation Problem V ======================================
@@ -100,41 +122,42 @@ let gamma = 1.5, beta = 0.96, a_r = 0.16, b_r = 0.0, a_y = 0.2, b_y = 0.5
     rng = MersenneTwister(1234)
     eta_draws, zeta_draws = randn(rng, 100), randn(rng, 100)
     pairs = vec([(zeta, eta) for zeta in zeta_draws, eta in eta_draws])
-    p = EGMProblem(CRRAUtility(gamma),
-                   (s, z, e) -> exp(a_r * e[1] + b_r) * s +
+    up, upi = u_pair(gamma)
+    p = EGMProblem((a, z, e) -> exp(a_r * e[1] + b_r) * a +
                                 exp(a_y * e[2] + z * b_y),
-                   (s, z, e) -> exp(a_r * e[1] + b_r),
+                   (a, z, e) -> exp(a_r * e[1] + b_r),
                    beta, power_grid(100.0, 100);
+                   u_prime=up, u_prime_inv=upi,
                    mc=MarkovChain([0.9 0.1; 0.1 0.9], [0.0, 1.0]),
-                   shock_vals=pairs)
-    sol = solve(p)
-    report("3. Income Fluctuation Problem V", sol)
-    worst, ineq_ok = euler_check(p, sol, range(0.05, 60.0, length=60))
+                   shocks=pairs)
+    res = solve(p)
+    report("3. Income Fluctuation Problem V", res)
+    worst, ineq_ok = euler_check(p, res, range(0.05, 60.0, length=60))
     @printf("  max Euler residual = %.2e, inequality holds: %s\n", worst, ineq_ok)
-    @printf("  constraint binds for a <= %.3f (z = 0), %.3f (z = 1)\n",
-            sol.x[2, 1], sol.x[2, 2])
-    print_policy(sol, (1.0, 5.0, 20.0, 50.0), ("z = 0", "z = 1"))
+    @printf("  constraint binds for m <= %.3f (z = 0), %.3f (z = 1)\n",
+            res.m[1, 1], res.m[1, 2])
+    print_policy(res, (1.0, 5.0, 20.0, 50.0), ("z = 0", "z = 1"))
 end
 
 # == 4. Optimal Savings III: Occasionally Binding Constraints =============
-# c + a' <= R a + z and a' >= -b. With cash on hand x = R a + z this is
-# s = x - c >= -b and x' = R s + z'.
+# c + a' <= R a + z and a' >= -b. With cash on hand m = R a + z this is
+# a' = m - c >= -b and m' = R a' + z'.
 let
     mc = MarkovChain([0.6 0.4; 0.05 0.95], log.([0.5, 1.0]))
     for (r, b) in ((0.01, 0.0), (0.03, 0.0), (0.01, 1.0), (0.01, 3.0))
         R = 1 + r
-        p = ifp_problem(; R=R, gamma=1.0, mc=mc, b=b,
-                        s_grid=power_grid(16.0, 200; s_min=-b))
-        sol = solve(p)
-        report(@sprintf("4. Optimal Savings III (r = %.2f, b = %.1f)", r, b), sol)
-        worst, ineq_ok = euler_check(p, sol, range(-b + 0.05, 15.0, length=300))
+        p = ifp(; R=R, gamma=1.0, mc=mc, b=b,
+                a_grid=power_grid(16.0, 200; s_min=-b))
+        res = solve(p)
+        report(@sprintf("4. Optimal Savings III (r = %.2f, b = %.1f)", r, b), res)
+        worst, ineq_ok = euler_check(p, res, range(-b + 0.05, 15.0, length=300))
         @printf("  max Euler residual = %.2e, inequality holds: %s\n", worst, ineq_ok)
         # consumption as a function of assets a in the timing of the lecture
-        println("  consumption c(a, z) = sigma(R a + z, z):")
+        println("  consumption c(a, z) = R a + z - a'(R a + z, z):")
         @printf("  %8s  %12s  %12s\n", "a", "z = 0.5", "z = 1.0")
         for a in (-b, 0.0, 2.0, 5.0, 10.0)
             @printf("  %8.2f  %12.4f  %12.4f\n", a,
-                    sol(R * a + 0.5, 1), sol(R * a + 1.0, 2))
+                    cons(res, R * a + 0.5, 1), cons(res, R * a + 1.0, 2))
         end
     end
 end
