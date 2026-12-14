@@ -277,7 +277,7 @@ Grid of `n` points on `[lb, ub]` with points concentrated near `lb`, given by
 # Examples
 
 ```julia
-julia> power_grid(5, 0.0, 16.0; k=2.0)
+julia> QuantEcon.power_grid(5, 0.0, 16.0; k=2.0)
 5-element Vector{Float64}:
   0.0
   1.0
@@ -381,7 +381,8 @@ julia> R = 1.01;
 julia> p = EGMProblem(; u=CRRAUtility(1.5),
                       transition=(a, z, e) -> R * a + exp(z),
                       transition_a=(a, z, e) -> R,
-                      beta=0.96, a_grid=power_grid(200, 0.0, 16.0), mc);
+                      beta=0.96, a_grid=QuantEcon.power_grid(200, 0.0, 16.0),
+                      mc);
 
 julia> res = solve(p);
 

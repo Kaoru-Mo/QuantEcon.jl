@@ -147,7 +147,7 @@ export
     interp, LinInterp,
 
 # egm
-    EGMProblem, EGMResult, egm_step, power_grid,
+    EGMProblem,
 
 # sampler
     MVNSampler,
