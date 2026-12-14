@@ -17,7 +17,7 @@ const mc_cmp = MarkovChain([0.6 0.4; 0.05 0.95], [log(0.5), log(2.0)])
 p = EGMProblem(; u=CRRAUtility(gamma_cmp),
                transition=(a, z, e) -> R_cmp * a + exp(z),
                transition_a=(a, z, e) -> R_cmp,
-               beta=beta_cmp, a_grid=power_grid(16.0, 200), mc=mc_cmp)
+               beta=beta_cmp, a_grid=power_grid(200, 0.0, 16.0), mc=mc_cmp)
 
 # --- 求根による time iteration（固定した資産の格子の上で解く） ----------
 function K_root(c::Matrix{Float64}, grid::Vector{Float64}, P, y_vals)
@@ -52,7 +52,7 @@ function solve_root(grid, P, y_vals; tol=1e-5, max_iter=1000)
     return c, max_iter
 end
 
-grid = power_grid(20.0, 200)
+grid = power_grid(200, 0.0, 20.0)
 P, y_vals = mc_cmp.p, exp.(mc_cmp.state_values)
 
 # 1 回目はコンパイルを含むので，2 回目の時間を測る

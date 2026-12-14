@@ -104,7 +104,7 @@ end
 # == 2. Income Fluctuation Problem III ====================================
 # a' = R (a - c) + y(z'), CRRA utility, two-state Markov income
 let
-    p = ifp(; a_grid=power_grid(16.0, 200))   # lecture defaults
+    p = ifp(; a_grid=power_grid(200, 0.0, 16.0))   # lecture defaults
     res = solve(p)
     report("2. Income Fluctuation Problem III", res)
     worst, ineq_ok = euler_check(p, res, range(0.01, 15.0, length=300))
@@ -122,7 +122,7 @@ let gamma = 1.5, beta = 0.96, a_r = 0.16, b_r = 0.0, a_y = 0.2, b_y = 0.5
                    transition=(a, z, e) -> exp(a_r * e[1] + b_r) * a +
                                            exp(a_y * e[2] + z * b_y),
                    transition_a=(a, z, e) -> exp(a_r * e[1] + b_r),
-                   beta, a_grid=power_grid(100.0, 100),
+                   beta, a_grid=power_grid(100, 0.0, 100.0),
                    mc=MarkovChain([0.9 0.1; 0.1 0.9], [0.0, 1.0]),
                    shocks=pairs)
     res = solve(p)
@@ -142,7 +142,7 @@ let
     for (r, b) in ((0.01, 0.0), (0.03, 0.0), (0.01, 1.0), (0.01, 3.0))
         R = 1 + r
         p = ifp(; R=R, gamma=1.0, mc=mc, b=b,
-                a_grid=power_grid(16.0, 200; s_min=-b))
+                a_grid=power_grid(200, -b, 16.0))
         res = solve(p)
         report(@sprintf("4. Optimal Savings III (r = %.2f, b = %.1f)", r, b), res)
         worst, ineq_ok = euler_check(p, res, range(-b + 0.05, 15.0, length=300))

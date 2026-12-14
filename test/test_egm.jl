@@ -35,9 +35,9 @@
     end
 
     @testset "power_grid" begin
-        g_egm = power_grid(16.0, 5; k=2.0)
+        g_egm = power_grid(5, 0.0, 16.0; k=2.0)
         @test g_egm ≈ [0.0, 1.0, 4.0, 9.0, 16.0]
-        g2_egm = power_grid(3.0, 3; k=1.0, s_min=-1.0)
+        g2_egm = power_grid(3, -1.0, 3.0; k=1.0)
         @test g2_egm ≈ [-1.0, 1.0, 3.0]
     end
 
@@ -110,7 +110,7 @@
         @test_throws ArgumentError solve(p_nan_egm)
         # a debt of 40 can be repaid
         @test solve(ifp_egm(; gamma=1.0, b=40.0, mc=mc_loose_egm,
-                            a_grid=power_grid(16.0, 200; s_min=-40.0))).converged
+                            a_grid=power_grid(200, -40.0, 16.0))).converged
     end
 
     @testset "fields" begin
@@ -155,14 +155,14 @@
         end
         # a debt of 40 can be repaid
         @test solve(ifp_egm(; gamma=1.0, b=40.0, mc=mc_u_egm, utype=true,
-                            a_grid=power_grid(16.0, 200; s_min=-40.0))).converged
+                            a_grid=power_grid(200, -40.0, 16.0))).converged
         # zero consumption next period is allowed
         p_cake_egm = ifp_egm(; R=1.0, gamma=1.5, y=z -> 0.0, utype=true)
         @test solve(p_cake_egm).converged
     end
 
     @testset "result" begin
-        p_egm = ifp_egm(; a_grid=power_grid(16.0, 200))
+        p_egm = ifp_egm(; a_grid=power_grid(200, 0.0, 16.0))
         res_egm = solve(p_egm)
         @test res_egm isa EGMResult
         @test size(res_egm.m) == size(res_egm.a) == (200, 2)
@@ -214,7 +214,7 @@
 
     @testset "Euler equation in the IFP" begin
         R_egm, gamma_egm = 1.01, 1.5
-        p_egm = ifp_egm(; a_grid=power_grid(16.0, 200))
+        p_egm = ifp_egm(; a_grid=power_grid(200, 0.0, 16.0))
         res_egm = solve(p_egm)
         @test res_egm.converged
         P_egm, z_egm = p_egm.mc.p, p_egm.mc.state_values
@@ -281,7 +281,7 @@
         for b_egm in (1.0, 3.0)
             mc_b_egm = MarkovChain([0.6 0.4; 0.05 0.95], log.([0.5, 1.0]))
             p_egm = ifp_egm(; gamma=1.0, mc=mc_b_egm, b=b_egm,
-                            a_grid=power_grid(16.0, 200; s_min=-b_egm))
+                            a_grid=power_grid(200, -b_egm, 16.0))
             res_egm = solve(p_egm)
             @test res_egm.converged
             @test all(res_egm.a[1, :] .== -b_egm)
@@ -306,7 +306,7 @@
             u_prime=up_egm, u_prime_inv=upi_egm,
             transition=(a, z, e) -> e[1] * a + exp(0.5 + 0.2 * e[2] + z),
             transition_a=(a, z, e) -> e[1],
-            beta=0.9, a_grid=power_grid(40.0, 200),
+            beta=0.9, a_grid=power_grid(200, 0.0, 40.0),
             mc=MarkovChain([0.9 0.1; 0.1 0.9], [0.0, 0.5]), shocks=pairs_egm)
         res_egm = solve(p_egm)
         @test res_egm.converged
@@ -335,7 +335,7 @@
 
         # IFP III (Python lecture): values from the NumPy reference
         # implementation of the same algorithm
-        res_lec = solve(ifp_egm(; a_grid=power_grid(16.0, 200), utype=true))
+        res_lec = solve(ifp_egm(; a_grid=power_grid(200, 0.0, 16.0), utype=true))
         @test res_lec.num_iter == 79
         ref_lec = [0.15296134945366843 0.3388851397592786;
                    0.2984629603484307 0.6310622198980002;
@@ -358,7 +358,7 @@
                     1.856071234825249 1.8975335816424832]
         for (b_lec, refb_lec) in ((0.0, ref0_lec), (1.0, ref1_lec))
             res_lec = solve(ifp_egm(; gamma=1.0, mc=mc_lec, b=b_lec,
-                            a_grid=power_grid(16.0, 200; s_min=-b_lec),
+                            a_grid=power_grid(200, -b_lec, 16.0),
                             utype=true))
             @test res_lec.converged
             for (i, m) in enumerate((0.0, 1.0, 5.0, 10.0)), j in 1:2
@@ -375,7 +375,7 @@
             transition=(a, z, e) -> exp(ar_lec * e[1] + br_lec) * a +
                                     exp(ay_lec * e[2] + z * by_lec),
             transition_a=(a, z, e) -> exp(ar_lec * e[1] + br_lec),
-            beta=0.96, a_grid=power_grid(100.0, 200),
+            beta=0.96, a_grid=power_grid(200, 0.0, 100.0),
             mc=MarkovChain([0.9 0.1; 0.1 0.9], [0.0, 1.0]),
             shocks=vec([(zeta, eta) for zeta in zeta_lec, eta in eta_lec]))
         res_lec = solve(p_lec)

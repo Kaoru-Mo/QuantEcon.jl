@@ -266,17 +266,17 @@ function _egm_check_feasible(p::EGMProblem)
 end
 
 """
-    power_grid(s_max, n; k=3.0, s_min=0.0)
+    power_grid(n, lb, ub; k=3.0)
 
-Grid on `[s_min, s_max]` with points concentrated near `s_min`, given by
-`s_min + (s_max - s_min) * ((i - 1) / (n - 1))^k` for `i = 1, ..., n`.
+Grid of `n` points on `[lb, ub]` with points concentrated near `lb`, given by
+`lb + (ub - lb) * ((i - 1) / (n - 1))^k` for `i = 1, ..., n`.
 
 # Arguments
 
-- `s_max::Real`: Largest grid point.
 - `n::Integer`: Number of grid points.
+- `lb::Real`: Smallest grid point.
+- `ub::Real`: Largest grid point.
 - `;k::Real(3.0)`: Curvature. `k = 1` gives an evenly spaced grid.
-- `;s_min::Real(0.0)`: Smallest grid point.
 
 # Returns
 
@@ -285,7 +285,7 @@ Grid on `[s_min, s_max]` with points concentrated near `s_min`, given by
 # Examples
 
 ```julia
-julia> power_grid(16.0, 5; k=2.0)
+julia> power_grid(5, 0.0, 16.0; k=2.0)
 5-element Vector{Float64}:
   0.0
   1.0
@@ -294,8 +294,8 @@ julia> power_grid(16.0, 5; k=2.0)
  16.0
 ```
 """
-power_grid(s_max::Real, n::Integer; k::Real=3.0, s_min::Real=0.0) =
-    [s_min + (s_max - s_min) * ((i - 1) / (n - 1))^k for i in 1:n]
+power_grid(n::Integer, lb::Real, ub::Real; k::Real=3.0) =
+    [lb + (ub - lb) * ((i - 1) / (n - 1))^k for i in 1:n]
 
 """
     egm_step(p, m_in, a_in)
@@ -381,7 +381,7 @@ julia> R = 1.01;
 julia> p = EGMProblem(; u=CRRAUtility(1.5),
                       transition=(a, z, e) -> R * a + exp(z),
                       transition_a=(a, z, e) -> R,
-                      beta=0.96, a_grid=power_grid(16.0, 200), mc);
+                      beta=0.96, a_grid=power_grid(200, 0.0, 16.0), mc);
 
 julia> res = solve(p);
 
