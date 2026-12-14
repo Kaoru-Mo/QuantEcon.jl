@@ -142,7 +142,7 @@
             res_f_egm = solve(ifp_egm(; gamma=gamma_egm, mc=mc_u_egm))
             @test res_u_egm.num_iter == res_f_egm.num_iter
             @test res_u_egm.m ≈ res_f_egm.m atol=1e-10
-            @test res_u_egm.a == res_f_egm.a
+            @test res_u_egm.a_grid == res_f_egm.a_grid
         end
         # negative consumption next period at the lower bound: income 0.5
         # cannot repay the interest on a debt of 60 at r = 0.01. The utility
@@ -165,19 +165,39 @@
         p_egm = ifp_egm(; a_grid=power_grid(200, 0.0, 16.0))
         res_egm = solve(p_egm)
         @test res_egm isa EGMResult
-        @test size(res_egm.m) == size(res_egm.a) == (200, 2)
-        @test all(res_egm.a[:, j] == p_egm.a_grid for j in 1:2)
+        @test size(res_egm.m) == (200, 2)
+        @test res_egm.a_grid == p_egm.a_grid
+        @test res_egm.a_grid !== p_egm.a_grid    # a copy
         # the constraint binds below the endogenous grid
         @test res_egm(res_egm.m[1, 2] / 2, 2) == p_egm.a_grid[1]
         @test res_egm(res_egm.m[10, 1], 1) ≈ p_egm.a_grid[10]
         # egm_step maps the result to itself up to the tolerance
-        m_egm, a_egm = egm_step(p_egm, res_egm.m, res_egm.a)
+        m_egm = egm_step(p_egm, res_egm.m)
+        @test size(m_egm) == size(res_egm.m)
         @test maximum(abs.(m_egm .- res_egm.m)) < 1e-5
-        @test a_egm == res_egm.a
+        # m_in must have one row for each point of a_grid and one column for
+        # each exogenous state
+        @test_throws DimensionMismatch egm_step(p_egm, res_egm.m[1:end-1, :])
+        @test_throws DimensionMismatch egm_step(p_egm, res_egm.m[:, 1:1])
         # the iteration limit
         res_egm = solve(p_egm; max_iter=3)
         @test !res_egm.converged
         @test res_egm.num_iter == 3
+        @test_throws ArgumentError solve(p_egm; max_iter=0)
+    end
+
+    @testset "first iteration" begin
+        # the action tomorrow is a_grid[1] in every state
+        mc_i_egm = MarkovChain([0.6 0.4; 0.05 0.95], log.([0.5, 1.0]))
+        p_egm = ifp_egm(; gamma=1.0, b=1.0, mc=mc_i_egm)
+        res_egm = solve(p_egm; max_iter=1)
+        @test !res_egm.converged
+        @test res_egm.num_iter == 1
+        m_egm = [a + 1 / (0.96 * 1.01 * sum(mc_i_egm.p[j, k] /
+                          (1.01 * a + exp(mc_i_egm.state_values[k]) + 1.0)
+                          for k in 1:2))
+                 for a in p_egm.a_grid, j in 1:2]
+        @test res_egm.m ≈ m_egm
     end
 
     @testset "general reward: optimal growth with log utility" begin
@@ -192,7 +212,7 @@
             shocks=shocks_egm)
         res_egm = solve(p_egm)
         @test res_egm.converged
-        c_egm = res_egm.m[:, 1] .- res_egm.a[:, 1]
+        c_egm = res_egm.m[:, 1] .- res_egm.a_grid
         # analytical solution c(m) = (1 - alpha beta) m
         @test maximum(abs.(c_egm .- (1 - alpha_egm * beta_egm) .* res_egm.m[:, 1])) < 1e-4
     end
@@ -284,7 +304,7 @@
                             a_grid=power_grid(200, -b_egm, 16.0))
             res_egm = solve(p_egm)
             @test res_egm.converged
-            @test all(res_egm.a[1, :] .== -b_egm)
+            @test res_egm.a_grid[1] == -b_egm
             # spend down to the limit where the constraint binds
             m_low_egm = (-b_egm + res_egm.m[1, 1]) / 2
             @test res_egm(m_low_egm, 1) == -b_egm

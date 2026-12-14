@@ -203,26 +203,26 @@ end
 
 Result of `solve` for an `EGMProblem`. Calling `res(m, j)` returns the action
 at the endogenous state `m` and the `j`-th exogenous state, by linear
-interpolation on the endogenous grid. Below the grid the action is `a[1, j]`,
-the lower bound of the action, where the constraint binds; above the grid it
-is extrapolated linearly.
+interpolation of `a_grid` on the endogenous grid `res.m[:, j]`. Below the grid
+the action is `a_grid[1]`, the lower bound of the action, where the constraint
+binds; above the grid it is extrapolated linearly.
 
 # Fields
 
-- `m::Matrix{Float64}`: Endogenous grid of the state, one column for each exogenous state.
-- `a::Matrix{Float64}`: Action on the endogenous grid.
+- `m::Matrix{Float64}`: Endogenous grid of the state. `m[i, j]` is the state at which the action is `a_grid[i]` in the `j`-th exogenous state.
+- `a_grid::Vector{Float64}`: Grid for the action, a copy of that of the problem.
 - `num_iter::Int`: Number of iterations.
 - `converged::Bool`: Whether the iteration converged.
 """
 struct EGMResult
     m::Matrix{Float64}
-    a::Matrix{Float64}
+    a_grid::Vector{Float64}
     num_iter::Int
     converged::Bool
 end
 
 (res::EGMResult)(m::Real, j::Integer) =
-    _egm_interp(view(res.m, :, j), view(res.a, :, j), m)
+    _egm_interp(view(res.m, :, j), res.a_grid, m)
 
 # Linear interpolation. Returns `ys[1]` below the grid and extrapolates
 # linearly from the last two points above it.
@@ -232,14 +232,6 @@ function _egm_interp(xs::AbstractVector, ys::AbstractVector, x::Real)
     i = min(searchsortedlast(xs, x), n - 1)
     t = (x - xs[i]) / (xs[i+1] - xs[i])
     return (1 - t) * ys[i] + t * ys[i+1]
-end
-
-# The policy a = a_grid[1] in every state, as a pair (m, a). The values of m
-# only need to be increasing, since the action is constant.
-function _egm_initial_policy(p::EGMProblem)
-    n_z = length(p.mc.state_values)
-    m = repeat(p.a_grid, 1, n_z)
-    return m, fill(p.a_grid[1], size(m))
 end
 
 # The action a_grid[1] must be feasible in every next period state reached
@@ -298,24 +290,34 @@ power_grid(n::Integer, lb::Real, ub::Real; k::Real=3.0) =
     [lb + (ub - lb) * ((i - 1) / (n - 1))^k for i in 1:n]
 
 """
-    egm_step(p, m_in, a_in)
+    egm_step(p, m_in)
 
 Apply the Coleman-Reffett operator once, using the endogenous grid method.
-The current policy is given by the action `a_in` on the endogenous grid
-`m_in`, with one column for each exogenous state.
+The current policy is given by the endogenous grid `m_in`: in the `j`-th
+exogenous state, the action is `p.a_grid[i]` at the state `m_in[i, j]`.
 
 # Arguments
 
 - `p::EGMProblem`: The problem.
-- `m_in::AbstractMatrix`: Current endogenous grid.
-- `a_in::AbstractMatrix`: Current action on `m_in`.
+- `m_in::AbstractMatrix`: Current endogenous grid, with one row for each point of `p.a_grid` and one column for each exogenous state.
 
 # Returns
 
-- `m_out::Matrix{Float64}`: Updated endogenous grid, with one row for each point of `p.a_grid`.
-- `a_out::Matrix{Float64}`: Action on `m_out`, equal to `p.a_grid` in each column.
+- `m_out::Matrix{Float64}`: Updated endogenous grid, of the same size as `m_in`.
 """
-function egm_step(p::EGMProblem, m_in::AbstractMatrix, a_in::AbstractMatrix)
+function egm_step(p::EGMProblem, m_in::AbstractMatrix)
+    expected = (length(p.a_grid), length(p.mc.state_values))
+    if size(m_in) != expected
+        throw(DimensionMismatch("m_in must be of size $expected, " *
+                                "got $(size(m_in))"))
+    end
+    return _egm_step(p, (m, k) -> _egm_interp(view(m_in, :, k), p.a_grid, m))
+end
+
+# The same step from a policy given as a function: `policy(m, k)` is the action
+# at the endogenous state `m` and the `k`-th exogenous state. `solve` uses it
+# for the initial policy, which cannot be written as an endogenous grid.
+function _egm_step(p::EGMProblem, policy)
     z_vals, P = p.mc.state_values, p.mc.p
     n_a, n_z, n_e = length(p.a_grid), length(z_vals), length(p.shocks)
 
@@ -324,14 +326,13 @@ function egm_step(p::EGMProblem, m_in::AbstractMatrix, a_in::AbstractMatrix)
     q = zeros(n_a, n_z)
     for k in 1:n_z
         z_next = z_vals[k]
-        m_k, a_k = view(m_in, :, k), view(a_in, :, k)
         for i in 1:n_a
             a = p.a_grid[i]
             acc = 0.0
             for l in 1:n_e
                 e_next = p.shocks[l]
                 m_next = p.transition(a, z_next, e_next)
-                a_next = _egm_interp(m_k, a_k, m_next)
+                a_next = policy(m_next, k)
                 acc += p.weights[l] * p.transition_a(a, z_next, e_next) *
                        p.reward_m(m_next, z_next, a_next)
             end
@@ -340,7 +341,6 @@ function egm_step(p::EGMProblem, m_in::AbstractMatrix, a_in::AbstractMatrix)
     end
 
     m_out = zeros(n_a, n_z)
-    a_out = repeat(p.a_grid, 1, n_z)
     for j in 1:n_z, i in 1:n_a
         expectation = 0.0
         for k in 1:n_z
@@ -348,14 +348,14 @@ function egm_step(p::EGMProblem, m_in::AbstractMatrix, a_in::AbstractMatrix)
         end
         m_out[i, j] = p.foc_inv(p.beta * expectation, z_vals[j], p.a_grid[i])
     end
-    return m_out, a_out
+    return m_out
 end
 
 """
     solve(p; tol=1e-5, max_iter=1000)
 
-Solve an `EGMProblem` by iterating `egm_step` from the policy
-`a = p.a_grid[1]`, until the largest change in the endogenous grid at the
+Solve an `EGMProblem` by iterating `egm_step`, starting from the policy that
+chooses the action `p.a_grid[1]` in every state, until the largest change in the endogenous grid at the
 same point of `p.a_grid` is below `tol`. The first iteration is not checked
 for convergence, since the initial policy has no endogenous grid. Before
 iterating, check that the action `p.a_grid[1]` is feasible in every next period
@@ -365,7 +365,7 @@ state reached from it (see `EGMProblem`).
 
 - `p::EGMProblem`: The problem.
 - `;tol::Real(1e-5)`: Convergence tolerance.
-- `;max_iter::Integer(1000)`: Maximum number of iterations.
+- `;max_iter::Integer(1000)`: Maximum number of iterations, at least 1.
 
 # Returns
 
@@ -396,19 +396,28 @@ julia> round(5.0 - res(5.0, 1), digits=4)  # consumption at m = 5 in the first s
 ```
 """
 function solve(p::EGMProblem; tol::Real=1e-5, max_iter::Integer=1000)
+    max_iter >= 1 || throw(ArgumentError("max_iter must be at least 1"))
     _egm_check_feasible(p)
-    m, a = _egm_initial_policy(p)
-    for it in 1:max_iter
-        m_new, a_new = egm_step(p, m, a)
-        for j in axes(m_new, 2)
-            if !issorted(view(m_new, :, j))
-                throw(ArgumentError("endogenous grid is not monotone; " *
-                                    "the problem is outside the scope of EGM"))
-            end
-        end
-        err = it == 1 ? Inf : maximum(abs.(m_new .- m))
-        m, a = m_new, a_new
-        err < tol && return EGMResult(m, a, it, true)
+
+    # First iteration: the action tomorrow is a_grid[1] in every state
+    m = _egm_step(p, (m_next, k) -> p.a_grid[1])
+    _egm_check_monotone(m)
+
+    for it in 2:max_iter
+        m_new = egm_step(p, m)
+        _egm_check_monotone(m_new)
+        err = maximum(abs.(m_new .- m))
+        m = m_new
+        err < tol && return EGMResult(m, copy(p.a_grid), it, true)
     end
-    return EGMResult(m, a, max_iter, false)
+    return EGMResult(m, copy(p.a_grid), max_iter, false)
+end
+
+# Each column of the endogenous grid must be increasing.
+function _egm_check_monotone(m::AbstractMatrix)
+    if !all(issorted, eachcol(m))
+        throw(ArgumentError("endogenous grid is not monotone; " *
+                            "the problem is outside the scope of EGM"))
+    end
+    return nothing
 end
