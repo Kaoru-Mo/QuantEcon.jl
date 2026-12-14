@@ -21,8 +21,8 @@ utility(gamma) = gamma == 1 ? LogUtility() : CRRAUtility(gamma)
 function ifp(; R=1.01, beta=0.96, gamma=1.5,
              mc=MarkovChain([0.6 0.4; 0.05 0.95], [-10.0, log(2.0)]),
              y=exp, b=0.0, a_grid=range(-b, 16.0, length=200))
-    return EGMProblem(utility(gamma), (a, z, e) -> R * a + y(z),
-                      (a, z, e) -> R, beta, a_grid; mc=mc)
+    return EGMProblem(; u=utility(gamma), transition=(a, z, e) -> R * a + y(z),
+                      transition_a=(a, z, e) -> R, beta, a_grid, mc)
 end
 
 # Consumption m - a(m, z_j)
@@ -84,8 +84,8 @@ let alpha = 0.65, beta = 0.95
     transition = (a, z, e) -> a^alpha * e
     transition_a = (a, z, e) -> alpha * a^(alpha - 1) * e
     a_grid = range(1e-6, 4.0, length=200)
-    p = EGMProblem(LogUtility(), transition, transition_a, beta, a_grid;
-                   shocks=shocks)
+    p = EGMProblem(; u=LogUtility(), transition, transition_a, beta, a_grid,
+                   shocks)
     res = solve(p)
     report("1. Optimal Growth II (log utility)", res)
     err = maximum(abs(cons(res, y, 1) - (1 - alpha * beta) * y)
@@ -93,8 +93,8 @@ let alpha = 0.65, beta = 0.95
     @printf("  max |c(y) - (1 - alpha beta) y| = %.2e\n", err)
 
     # exercise in the lecture: CRRA utility
-    p = EGMProblem(CRRAUtility(1.5), transition, transition_a, beta, a_grid;
-                   shocks=shocks)
+    p = EGMProblem(; u=CRRAUtility(1.5), transition, transition_a, beta, a_grid,
+                   shocks)
     res = solve(p)
     report("   Optimal Growth II (CRRA, gamma = 1.5)", res)
     worst, _ = euler_check(p, res, range(0.05, 3.5, length=100))
@@ -118,11 +118,11 @@ let gamma = 1.5, beta = 0.96, a_r = 0.16, b_r = 0.0, a_y = 0.2, b_y = 0.5
     rng = MersenneTwister(1234)
     eta_draws, zeta_draws = randn(rng, 100), randn(rng, 100)
     pairs = vec([(zeta, eta) for zeta in zeta_draws, eta in eta_draws])
-    p = EGMProblem(CRRAUtility(gamma),
-                   (a, z, e) -> exp(a_r * e[1] + b_r) * a +
-                                exp(a_y * e[2] + z * b_y),
-                   (a, z, e) -> exp(a_r * e[1] + b_r),
-                   beta, power_grid(100.0, 100);
+    p = EGMProblem(; u=CRRAUtility(gamma),
+                   transition=(a, z, e) -> exp(a_r * e[1] + b_r) * a +
+                                           exp(a_y * e[2] + z * b_y),
+                   transition_a=(a, z, e) -> exp(a_r * e[1] + b_r),
+                   beta, a_grid=power_grid(100.0, 100),
                    mc=MarkovChain([0.9 0.1; 0.1 0.9], [0.0, 1.0]),
                    shocks=pairs)
     res = solve(p)

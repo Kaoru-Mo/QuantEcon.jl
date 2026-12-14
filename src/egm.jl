@@ -75,69 +75,46 @@ struct EGMProblem{TRM,TFI,TT,TTA,TMC<:MarkovChain,TE}
 end
 
 """
-    EGMProblem(reward_m, foc_inv, transition, transition_a, beta, a_grid;
+    EGMProblem(; transition, transition_a, beta, a_grid,
+               u, u_prime, u_prime_inv, reward_m, foc_inv,
                mc, shocks, weights)
 
-Construct an `EGMProblem` from the derivatives of the reward and the
-transition, the discount factor and the grid for the action.
+Construct an `EGMProblem`. All arguments are keyword arguments. The reward is
+given in exactly one of the following three ways; any other combination throws
+an `ArgumentError`.
+
+- `u`: a utility type such as `LogUtility()` or `CRRAUtility(gamma)`, for
+  consumption and saving with the reward `u(m - a)`: the consumption is
+  `m - a` and the action `a` is saving. Then
+  `reward_m = (m, z, a) -> derivative(u, m - a)` and
+  `foc_inv = (x, z, a) -> a + derivativeinv(u, x)`.
+- `u_prime` and `u_prime_inv`: the marginal utility and its inverse, for the
+  same reward `u(m - a)`. Then `reward_m = (m, z, a) -> u_prime(m - a)` and
+  `foc_inv = (x, z, a) -> a + u_prime_inv(x)`.
+- `reward_m` and `foc_inv`: the partial derivative of a general reward
+  `r(m, z, a)` and the inverse of the first-order condition.
+
+Since the utility types extend `u` linearly below `1e-10`, `derivative(u, c)`
+is positive even for negative consumption, and the check in `solve` that the
+marginal reward is positive does not detect an infeasible lower bound of
+saving. When `u` is given, the constructor therefore checks that the
+consumption next period is not negative when saving is at its lower bound,
+that is, `transition(a_grid[1], z', e') - a_grid[1] >= 0` for all `z'` and
+`e'`, and throws an `ArgumentError` otherwise.
 
 # Arguments
 
-- `reward_m`: Partial derivative of the reward `r` with respect to `m`, called as `reward_m(m, z, a)`. It must be positive (possibly infinite).
-- `foc_inv`: Inverse of the first-order condition, called as `foc_inv(x, z, a)`; returns the `m` at which `-r_a(m, z, a) = x`.
-- `transition`: Next period state, called as `transition(a, z', e')`.
-- `transition_a`: Partial derivative of the transition with respect to `a`, called as `transition_a(a, z', e')`.
-- `beta::Real`: Discount factor.
-- `a_grid::AbstractVector`: Increasing grid for the action. `a_grid[1]` is its lower bound, for example `-b` for a borrowing limit `b`.
+- `;transition`: Next period state, called as `transition(a, z', e')`. Required.
+- `;transition_a`: Partial derivative of the transition with respect to `a`, called as `transition_a(a, z', e')`. Required.
+- `;beta::Real`: Discount factor. Required.
+- `;a_grid::AbstractVector`: Increasing grid for the action. `a_grid[1]` is its lower bound, for example `-b` for a borrowing limit `b`. Required.
+- `;u::AbstractUtility`: Utility function. The methods `derivative(u, c)` and `derivativeinv(u, x)` must be defined for it.
+- `;u_prime`: Marginal utility, called as `u_prime(c)`.
+- `;u_prime_inv`: Inverse of `u_prime`, called as `u_prime_inv(x)`.
+- `;reward_m`: Partial derivative of the reward `r` with respect to `m`, called as `reward_m(m, z, a)`. It must be positive (possibly infinite).
+- `;foc_inv`: Inverse of the first-order condition, called as `foc_inv(x, z, a)`; returns the `m` at which `-r_a(m, z, a) = x`.
 - `;mc::MarkovChain`: Markov chain of the exogenous state. The default is a chain with the single state `0.0`.
 - `;shocks::AbstractVector([0.0])`: Nodes of the IID shock. Each element is passed to `transition` and `transition_a` as is, so it can be a tuple when there are several shocks.
-- `;weights::AbstractVector`: Weights of the nodes. The default is equal weights.
-
-# Returns
-
-- `p::EGMProblem`: The problem instance.
-"""
-function EGMProblem(reward_m, foc_inv, transition, transition_a,
-                    beta::Real, a_grid::AbstractVector;
-                    mc::MarkovChain=MarkovChain(ones(1, 1), [0.0]),
-                    shocks::AbstractVector=[0.0],
-                    weights::AbstractVector=
-                        fill(1 / length(shocks), length(shocks)))
-    e = collect(shocks)
-    w = collect(Float64, weights)
-    a = collect(Float64, a_grid)
-    if length(w) != length(e) || !isapprox(sum(w), 1.0)
-        throw(ArgumentError("weights must match shocks and sum to 1"))
-    end
-    if length(a) < 2 || !all(diff(a) .> 0)
-        throw(ArgumentError("a_grid must be increasing with at least two points"))
-    end
-    return EGMProblem(reward_m, foc_inv, transition, transition_a,
-                      Float64(beta), a, mc, e, w)
-end
-
-"""
-    EGMProblem(transition, transition_a, beta, a_grid;
-               u_prime, u_prime_inv, mc, shocks, weights)
-
-Construct an `EGMProblem` for consumption and saving, with the reward
-`u(m - a)`: the consumption is `m - a` and the action `a` is saving. The
-derivative of the reward is `reward_m = (m, z, a) -> u_prime(m - a)` and the
-inverse of the first-order condition is
-`foc_inv = (x, z, a) -> a + u_prime_inv(x)`. For a utility type such as
-`LogUtility` or `CRRAUtility`, the method `EGMProblem(u, transition,
-transition_a, beta, a_grid)` can be used instead.
-
-# Arguments
-
-- `transition`: Next period state, called as `transition(a, z', e')`.
-- `transition_a`: Partial derivative of the transition with respect to `a`, called as `transition_a(a, z', e')`.
-- `beta::Real`: Discount factor.
-- `a_grid::AbstractVector`: Increasing grid for saving. `a_grid[1]` is its lower bound, for example `-b` for a borrowing limit `b`.
-- `;u_prime`: Marginal utility, called as `u_prime(c)`. Required.
-- `;u_prime_inv`: Inverse of `u_prime`, called as `u_prime_inv(x)`. Required.
-- `;mc::MarkovChain`: Markov chain of the exogenous state. The default is a chain with the single state `0.0`.
-- `;shocks::AbstractVector([0.0])`: Nodes of the IID shock.
 - `;weights::AbstractVector`: Weights of the nodes. The default is equal weights.
 
 # Returns
@@ -151,84 +128,74 @@ julia> mc = MarkovChain([0.6 0.4; 0.05 0.95], [-10.0, log(2.0)]);
 
 julia> R, gamma = 1.01, 1.5;
 
-julia> p = EGMProblem((a, z, e) -> R * a + exp(z), (a, z, e) -> R,
-                      0.96, power_grid(16.0, 200);
-                      u_prime=c -> c^(-gamma), u_prime_inv=x -> x^(-1 / gamma),
-                      mc=mc);
+julia> transition, transition_a = (a, z, e) -> R * a + exp(z), (a, z, e) -> R;
 
-julia> p.reward_m(3.0, 0.0, 2.0)  # u'(3 - 2)
-1.0
-```
-"""
-function EGMProblem(transition, transition_a, beta::Real,
-                    a_grid::AbstractVector; u_prime, u_prime_inv, kwargs...)
-    reward_m = (m, z, a) -> u_prime(m - a)
-    foc_inv = (x, z, a) -> a + u_prime_inv(x)
-    return EGMProblem(reward_m, foc_inv, transition, transition_a,
-                      beta, a_grid; kwargs...)
-end
+julia> a_grid = range(0.0, 16.0, length=200);
 
-"""
-    EGMProblem(u, transition, transition_a, beta, a_grid; mc, shocks, weights)
-
-Construct an `EGMProblem` for consumption and saving from a utility type, with
-the reward `u(m - a)`: the consumption is `m - a` and the action `a` is
-saving. The derivative of the reward is
-`reward_m = (m, z, a) -> derivative(u, m - a)` and the inverse of the
-first-order condition is `foc_inv = (x, z, a) -> a + derivativeinv(u, x)`.
-
-Since the utility types extend `u` linearly below `1e-10`, `derivative(u, c)`
-is positive even for negative consumption, and the check in `solve` that the
-marginal reward is positive does not detect an infeasible lower bound of
-saving. This constructor therefore checks that the consumption next period is
-not negative when saving is at its lower bound, that is,
-`transition(a_grid[1], z', e') - a_grid[1] >= 0` for all `z'` and `e'`, and
-throws an `ArgumentError` otherwise.
-
-# Arguments
-
-- `u::AbstractUtility`: Utility function, such as `LogUtility()` or `CRRAUtility(gamma)`. The methods `derivative(u, c)` and `derivativeinv(u, x)` must be defined for it.
-- `transition`: Next period state, called as `transition(a, z', e')`.
-- `transition_a`: Partial derivative of the transition with respect to `a`, called as `transition_a(a, z', e')`.
-- `beta::Real`: Discount factor.
-- `a_grid::AbstractVector`: Increasing grid for saving. `a_grid[1]` is its lower bound, for example `-b` for a borrowing limit `b`.
-- `;mc::MarkovChain`: Markov chain of the exogenous state. The default is a chain with the single state `0.0`.
-- `;shocks::AbstractVector([0.0])`: Nodes of the IID shock.
-- `;weights::AbstractVector`: Weights of the nodes. The default is equal weights.
-
-# Returns
-
-- `p::EGMProblem`: The problem instance.
-
-# Examples
-
-```julia
-julia> mc = MarkovChain([0.6 0.4; 0.05 0.95], [-10.0, log(2.0)]);
-
-julia> R = 1.01;
-
-julia> p = EGMProblem(CRRAUtility(1.5), (a, z, e) -> R * a + exp(z),
-                      (a, z, e) -> R, 0.96, power_grid(16.0, 200); mc=mc);
+julia> p = EGMProblem(; u=CRRAUtility(gamma), transition, transition_a,
+                      beta=0.96, a_grid, mc);
 
 julia> p.reward_m(3.0, 0.0, 2.0)  # derivative(u, 3 - 2)
 1.0
+
+julia> p = EGMProblem(; u_prime=c -> c^(-gamma),
+                      u_prime_inv=x -> x^(-1 / gamma),
+                      transition, transition_a, beta=0.96, a_grid, mc);
+
+julia> p.reward_m(3.0, 0.0, 2.0)  # u_prime(3 - 2)
+1.0
 ```
 """
-function EGMProblem(u::AbstractUtility, transition, transition_a,
-                    beta::Real, a_grid::AbstractVector; kwargs...)
-    reward_m = (m, z, a) -> derivative(u, m - a)
-    foc_inv = (x, z, a) -> a + derivativeinv(u, x)
-    p = EGMProblem(reward_m, foc_inv, transition, transition_a,
-                   beta, a_grid; kwargs...)
-    a_min = p.a_grid[1]
-    for z in p.mc.state_values, e in p.shocks
-        if !(p.transition(a_min, z, e) - a_min >= 0)
+function EGMProblem(; transition, transition_a, beta::Real,
+                    a_grid::AbstractVector,
+                    u::Union{Nothing,AbstractUtility}=nothing,
+                    u_prime=nothing, u_prime_inv=nothing,
+                    reward_m=nothing, foc_inv=nothing,
+                    mc::MarkovChain=MarkovChain(ones(1, 1), [0.0]),
+                    shocks::AbstractVector=[0.0],
+                    weights::AbstractVector=
+                        fill(1 / length(shocks), length(shocks)))
+    given = map(!isnothing, (u, u_prime, u_prime_inv, reward_m, foc_inv))
+    if given == (true, false, false, false, false)
+        r_m = (m, z, a) -> derivative(u, m - a)
+        f_inv = (x, z, a) -> a + derivativeinv(u, x)
+    elseif given == (false, true, true, false, false)
+        r_m = (m, z, a) -> u_prime(m - a)
+        f_inv = (x, z, a) -> a + u_prime_inv(x)
+    elseif given == (false, false, false, true, true)
+        r_m, f_inv = reward_m, foc_inv
+    else
+        throw(ArgumentError("exactly one of `u`, the pair `u_prime` and " *
+                            "`u_prime_inv`, or the pair `reward_m` and " *
+                            "`foc_inv` must be given"))
+    end
+
+    e_vals = collect(shocks)
+    w = collect(Float64, weights)
+    grid = collect(Float64, a_grid)
+    if length(w) != length(e_vals) || !isapprox(sum(w), 1.0)
+        throw(ArgumentError("weights must match shocks and sum to 1"))
+    end
+    if length(grid) < 2 || !all(diff(grid) .> 0)
+        throw(ArgumentError("a_grid must be increasing with at least two points"))
+    end
+    u === nothing || _egm_check_consumption(transition, grid[1], mc, e_vals)
+
+    return EGMProblem(r_m, f_inv, transition, transition_a,
+                      Float64(beta), grid, mc, e_vals, w)
+end
+
+# With the reward u(m - a), consumption next period must not be negative when
+# saving is at its lower bound a_min today and tomorrow.
+function _egm_check_consumption(transition, a_min, mc::MarkovChain, shocks)
+    for z in mc.state_values, e in shocks
+        if !(transition(a_min, z, e) - a_min >= 0)
             throw(ArgumentError("lower bound of saving is not feasible: " *
                                 "transition(a_grid[1], z', e') - a_grid[1] " *
                                 "< 0 at z' = $z, e' = $e"))
         end
     end
-    return p
+    return nothing
 end
 
 """
@@ -411,8 +378,10 @@ julia> mc = MarkovChain([0.6 0.4; 0.05 0.95], [-10.0, log(2.0)]);
 
 julia> R = 1.01;
 
-julia> p = EGMProblem(CRRAUtility(1.5), (a, z, e) -> R * a + exp(z),
-                      (a, z, e) -> R, 0.96, power_grid(16.0, 200); mc=mc);
+julia> p = EGMProblem(; u=CRRAUtility(1.5),
+                      transition=(a, z, e) -> R * a + exp(z),
+                      transition_a=(a, z, e) -> R,
+                      beta=0.96, a_grid=power_grid(16.0, 200), mc);
 
 julia> res = solve(p);
 

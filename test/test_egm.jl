@@ -14,12 +14,12 @@
                      mc=MarkovChain([0.6 0.4; 0.05 0.95], [-10.0, log(2.0)]),
                      y=exp, b=0.0, a_grid=range(-b, 16.0, length=200),
                      utype=false)
-        T, Ta = (a, z, e) -> R * a + y(z), (a, z, e) -> R
-        utype && return EGMProblem(u_type_egm(gamma), T, Ta, beta, a_grid;
-                                   mc=mc)
-        up, upi = u_pair_egm(gamma)
-        return EGMProblem(T, Ta, beta, a_grid; u_prime=up, u_prime_inv=upi,
-                          mc=mc)
+        transition, transition_a = (a, z, e) -> R * a + y(z), (a, z, e) -> R
+        utype && return EGMProblem(; u=u_type_egm(gamma), transition,
+                                   transition_a, beta, a_grid, mc)
+        u_prime, u_prime_inv = u_pair_egm(gamma)
+        return EGMProblem(; u_prime, u_prime_inv, transition, transition_a,
+                          beta, a_grid, mc)
     end
 
     # Consumption m - a(m, z_j)
@@ -42,24 +42,44 @@
     end
 
     @testset "constructor checks" begin
-        T_egm, Ta_egm = (a, z, e) -> a, (a, z, e) -> 1.0
-        Dm_egm, Fi_egm = (m, z, a) -> 1 / (m - a), (x, z, a) -> a + 1 / x
-        @test_throws ArgumentError EGMProblem(Dm_egm, Fi_egm, T_egm, Ta_egm,
-                                              0.9, [1.0, 0.5])
-        @test_throws ArgumentError EGMProblem(Dm_egm, Fi_egm, T_egm, Ta_egm,
-                                              0.9, [0.0])
-        @test_throws ArgumentError EGMProblem(Dm_egm, Fi_egm, T_egm, Ta_egm,
-                                              0.9, [0.0, 1.0];
-                                              shocks=[1.0, 2.0],
-                                              weights=[0.5, 0.6])
-        @test_throws ArgumentError EGMProblem(T_egm, Ta_egm, 0.9, [0.0, 1.0];
-                                              u_prime=c -> 1 / c,
-                                              u_prime_inv=x -> 1 / x,
-                                              shocks=[1.0, 2.0],
-                                              weights=[1.0])
-        # u_prime and u_prime_inv are required
-        @test_throws UndefKeywordError EGMProblem(T_egm, Ta_egm, 0.9, [0.0, 1.0];
-                                                  u_prime=c -> 1 / c)
+        common_egm = (transition=(a, z, e) -> a, transition_a=(a, z, e) -> 1.0,
+                      beta=0.9)
+        u_egm = (u=LogUtility(),)
+        up_egm = (u_prime=c -> 1 / c, u_prime_inv=x -> 1 / x)
+        r_egm = (reward_m=(m, z, a) -> 1 / (m - a),
+                 foc_inv=(x, z, a) -> a + 1 / x)
+
+        # the same input checks for each way to give the reward
+        for reward_egm in (u_egm, up_egm, r_egm)
+            make_egm = (; kwargs...) -> EGMProblem(; common_egm..., reward_egm...,
+                                                   kwargs...)
+            @test make_egm(a_grid=[0.0, 1.0]) isa EGMProblem
+            @test_throws ArgumentError make_egm(a_grid=[1.0, 0.5])
+            @test_throws ArgumentError make_egm(a_grid=[0.0])
+            @test_throws ArgumentError make_egm(a_grid=[0.0, 1.0],
+                                                shocks=[1.0, 2.0],
+                                                weights=[0.5, 0.6])
+            @test_throws ArgumentError make_egm(a_grid=[0.0, 1.0],
+                                                shocks=[1.0, 2.0],
+                                                weights=[1.0])
+            # a_grid is required
+            @test_throws UndefKeywordError make_egm()
+        end
+
+        # the reward must be given in exactly one way
+        for reward_egm in ((;), (u_prime=up_egm.u_prime,),
+                           (u_prime_inv=up_egm.u_prime_inv,),
+                           (reward_m=r_egm.reward_m,), (foc_inv=r_egm.foc_inv,),
+                           (u_prime=up_egm.u_prime, foc_inv=r_egm.foc_inv),
+                           (; u_egm..., reward_m=r_egm.reward_m),
+                           (; u_egm..., u_prime=up_egm.u_prime),
+                           (; u_egm..., up_egm...), (; u_egm..., r_egm...),
+                           (; up_egm..., r_egm...),
+                           (; u_egm..., up_egm..., r_egm...))
+            @test_throws ArgumentError EGMProblem(; common_egm...,
+                                                  a_grid=[0.0, 1.0],
+                                                  reward_egm...)
+        end
     end
 
     @testset "feasibility check" begin
@@ -82,9 +102,11 @@
             p_cake_egm.transition(0.0, 0.0, 0.0), 0.0, 0.0) == Inf
         @test QuantEcon._egm_check_feasible(p_cake_egm) === nothing
         # NaN is not allowed
-        p_nan_egm = EGMProblem((m, z, a) -> NaN, (x, z, a) -> a + 1 / x,
-                               (a, z, e) -> a + 1.0, (a, z, e) -> 1.0,
-                               0.9, [0.0, 1.0])
+        p_nan_egm = EGMProblem(; reward_m=(m, z, a) -> NaN,
+                               foc_inv=(x, z, a) -> a + 1 / x,
+                               transition=(a, z, e) -> a + 1.0,
+                               transition_a=(a, z, e) -> 1.0,
+                               beta=0.9, a_grid=[0.0, 1.0])
         @test_throws ArgumentError solve(p_nan_egm)
         # a debt of 40 can be repaid
         @test solve(ifp_egm(; gamma=1.0, b=40.0, mc=mc_loose_egm,
@@ -115,16 +137,13 @@
             @test p_egm.mc === mc_u_egm
             @test p_egm.shocks == [0.0]
             @test p_egm.weights == [1.0]
-            # same result as the constructor from the marginal utility
+            # same result as from the marginal utility
             res_u_egm = solve(p_egm)
             res_f_egm = solve(ifp_egm(; gamma=gamma_egm, mc=mc_u_egm))
             @test res_u_egm.num_iter == res_f_egm.num_iter
             @test res_u_egm.m ≈ res_f_egm.m atol=1e-10
             @test res_u_egm.a == res_f_egm.a
         end
-        # input checks of the general constructor still apply
-        @test_throws ArgumentError EGMProblem(LogUtility(), (a, z, e) -> a,
-                                              (a, z, e) -> 1.0, 0.9, [1.0, 0.5])
         # negative consumption next period at the lower bound: income 0.5
         # cannot repay the interest on a debt of 60 at r = 0.01. The utility
         # types extend u linearly, so the marginal utility stays positive and
@@ -165,11 +184,12 @@
         # reward log(m - a) given through reward_m and foc_inv directly
         alpha_egm, beta_egm = 0.4, 0.96
         shocks_egm = exp.(0.1 .* randn(MersenneTwister(1234), 250))
-        p_egm = EGMProblem((m, z, a) -> 1 / (m - a), (x, z, a) -> a + 1 / x,
-                           (a, z, e) -> a^alpha_egm * e,
-                           (a, z, e) -> alpha_egm * a^(alpha_egm - 1) * e,
-                           beta_egm, range(1e-4, 4.0, length=120);
-                           shocks=shocks_egm)
+        p_egm = EGMProblem(;
+            reward_m=(m, z, a) -> 1 / (m - a), foc_inv=(x, z, a) -> a + 1 / x,
+            transition=(a, z, e) -> a^alpha_egm * e,
+            transition_a=(a, z, e) -> alpha_egm * a^(alpha_egm - 1) * e,
+            beta=beta_egm, a_grid=range(1e-4, 4.0, length=120),
+            shocks=shocks_egm)
         res_egm = solve(p_egm)
         @test res_egm.converged
         c_egm = res_egm.m[:, 1] .- res_egm.a[:, 1]
@@ -219,9 +239,10 @@
     @testset "stochastic returns" begin
         zeta_egm = exp.(0.16 .* randn(MersenneTwister(0), 200))
         up_egm, upi_egm = u_pair_egm(1.5)
-        p_egm = EGMProblem((a, z, e) -> e * a + exp(z), (a, z, e) -> e,
-                           0.9, range(0.0, 30.0, length=200);
-                           u_prime=up_egm, u_prime_inv=upi_egm,
+        p_egm = EGMProblem(; u_prime=up_egm, u_prime_inv=upi_egm,
+                           transition=(a, z, e) -> e * a + exp(z),
+                           transition_a=(a, z, e) -> e,
+                           beta=0.9, a_grid=range(0.0, 30.0, length=200),
                            mc=MarkovChain([0.9 0.1; 0.1 0.9], [0.0, 0.5]),
                            shocks=zeta_egm)
         res_egm = solve(p_egm)
@@ -281,12 +302,12 @@
         eta_egm = randn(rng_egm, 10)                  # income shock
         pairs_egm = vec([(zeta, eta) for zeta in zeta_egm, eta in eta_egm])
         up_egm, upi_egm = u_pair_egm(1.5)
-        p_egm = EGMProblem((a, z, e) -> e[1] * a + exp(0.5 + 0.2 * e[2] + z),
-                           (a, z, e) -> e[1],
-                           0.9, power_grid(40.0, 200);
-                           u_prime=up_egm, u_prime_inv=upi_egm,
-                           mc=MarkovChain([0.9 0.1; 0.1 0.9], [0.0, 0.5]),
-                           shocks=pairs_egm)
+        p_egm = EGMProblem(;
+            u_prime=up_egm, u_prime_inv=upi_egm,
+            transition=(a, z, e) -> e[1] * a + exp(0.5 + 0.2 * e[2] + z),
+            transition_a=(a, z, e) -> e[1],
+            beta=0.9, a_grid=power_grid(40.0, 200),
+            mc=MarkovChain([0.9 0.1; 0.1 0.9], [0.0, 0.5]), shocks=pairs_egm)
         res_egm = solve(p_egm)
         @test res_egm.converged
         worst_egm, ineq_ok_egm = euler_check_egm(
@@ -301,10 +322,11 @@
         # Optimal Growth II (Julia lecture): log utility, f(k) = k^alpha
         alpha_lec, beta_lec = 0.65, 0.95
         shocks_lec = exp.(0.1 .* randn(MersenneTwister(42), 250))
-        p_lec = EGMProblem(LogUtility(), (a, z, e) -> a^alpha_lec * e,
-                           (a, z, e) -> alpha_lec * a^(alpha_lec - 1) * e,
-                           beta_lec, range(1e-6, 4.0, length=200);
-                           shocks=shocks_lec)
+        p_lec = EGMProblem(;
+            u=LogUtility(), transition=(a, z, e) -> a^alpha_lec * e,
+            transition_a=(a, z, e) -> alpha_lec * a^(alpha_lec - 1) * e,
+            beta=beta_lec, a_grid=range(1e-6, 4.0, length=200),
+            shocks=shocks_lec)
         res_lec = solve(p_lec)
         @test res_lec.converged
         errs_lec = [abs(cons_egm(res_lec, y, 1) - (1 - alpha_lec * beta_lec) * y)
@@ -349,10 +371,11 @@
         gamma_lec, ar_lec, br_lec, ay_lec, by_lec = 1.5, 0.16, 0.0, 0.2, 0.5
         rng_lec = MersenneTwister(1234)
         eta_lec, zeta_lec = randn(rng_lec, 20), randn(rng_lec, 20)
-        p_lec = EGMProblem(CRRAUtility(gamma_lec),
-            (a, z, e) -> exp(ar_lec * e[1] + br_lec) * a + exp(ay_lec * e[2] + z * by_lec),
-            (a, z, e) -> exp(ar_lec * e[1] + br_lec),
-            0.96, power_grid(100.0, 200);
+        p_lec = EGMProblem(; u=CRRAUtility(gamma_lec),
+            transition=(a, z, e) -> exp(ar_lec * e[1] + br_lec) * a +
+                                    exp(ay_lec * e[2] + z * by_lec),
+            transition_a=(a, z, e) -> exp(ar_lec * e[1] + br_lec),
+            beta=0.96, a_grid=power_grid(100.0, 200),
             mc=MarkovChain([0.9 0.1; 0.1 0.9], [0.0, 1.0]),
             shocks=vec([(zeta, eta) for zeta in zeta_lec, eta in eta_lec]))
         res_lec = solve(p_lec)
