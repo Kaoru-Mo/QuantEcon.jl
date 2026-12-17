@@ -111,6 +111,14 @@
         # a debt of 40 can be repaid
         @test solve(ifp_egm(; gamma=1.0, b=40.0, mc=mc_loose_egm,
                             a_grid=QuantEcon.power_grid(200, -40.0, 16.0))).converged
+        # errors other than a DomainError are not taken as infeasibility:
+        # a reward_m with the wrong number of arguments throws a MethodError
+        p_arity_egm = EGMProblem(; reward_m=(m, a) -> 1 / (m - a),
+                                 foc_inv=(x, z, a) -> a + 1 / x,
+                                 transition=(a, z, e) -> a + 1.0,
+                                 transition_a=(a, z, e) -> 1.0,
+                                 beta=0.9, a_grid=[0.0, 1.0])
+        @test_throws MethodError solve(p_arity_egm)
     end
 
     @testset "fields" begin

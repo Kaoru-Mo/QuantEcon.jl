@@ -236,7 +236,10 @@ end
 
 # The action a_grid[1] must be feasible in every next period state reached
 # from a_grid[1]: the marginal reward there must be positive. +Inf is
-# allowed, as the marginal utility of zero consumption; NaN is not.
+# allowed, as the marginal utility of zero consumption; NaN is not. A
+# DomainError from reward_m, as from a negative number raised to a non-integer
+# power, also means that the action is not feasible; any other error is
+# rethrown.
 function _egm_check_feasible(p::EGMProblem)
     a_min = p.a_grid[1]
     for z in p.mc.state_values, e in p.shocks
@@ -244,7 +247,7 @@ function _egm_check_feasible(p::EGMProblem)
         d = try
             p.reward_m(m_next, z, a_min)
         catch err
-            err isa InterruptException && rethrow()
+            err isa DomainError || rethrow()
             nothing
         end
         if !(d isa Real && !isnan(d) && d > 0)
