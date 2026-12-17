@@ -358,11 +358,11 @@ end
     solve(p; tol=1e-5, max_iter=1000)
 
 Solve an `EGMProblem` by iterating `egm_step`, starting from the policy that
-chooses the action `p.a_grid[1]` in every state, until the largest change in the endogenous grid at the
-same point of `p.a_grid` is below `tol`. The first iteration is not checked
-for convergence, since the initial policy has no endogenous grid. Before
-iterating, check that the action `p.a_grid[1]` is feasible in every next period
-state reached from it (see `EGMProblem`).
+chooses the action `p.a_grid[1]` in every state, until the largest change in
+the endogenous grid at the same point of `p.a_grid` is below `tol`. The first
+iteration is not checked for convergence, since the initial policy has no
+endogenous grid. Before iterating, check that the action `p.a_grid[1]` is
+feasible in every next period state reached from it (see `EGMProblem`).
 
 # Arguments
 
