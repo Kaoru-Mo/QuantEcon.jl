@@ -346,6 +346,84 @@
         @test ineq_ok_egm
     end
 
+    @testset "general reward: labor supply" begin
+        # Utility u(c - l^(1+phi)/(1+phi)) with the budget c + a = m + z l.
+        # The optimal labor supply is l = z^(1/phi), so that the reward is
+        # u(m + k(z) - a) with k(z) = phi/(1+phi) z^((1+phi)/phi), and the
+        # problem is the IFP with income k(z) in the state m + k(z).
+        phi_egm, R_egm, gamma_egm = 2.0, 1.01, 1.5
+        k_egm = z -> phi_egm / (1 + phi_egm) * z^((1 + phi_egm) / phi_egm)
+        up_egm, upi_egm = u_pair_egm(gamma_egm)
+        mc_l_egm = MarkovChain([0.6 0.4; 0.05 0.95], [0.5, 1.0])  # wages
+        grid_egm = QuantEcon.power_grid(200, 0.0, 16.0)
+        p_egm = EGMProblem(;
+            reward_m=(m, z, a) -> up_egm(m + k_egm(z) - a),
+            foc_inv=(x, z, a) -> a - k_egm(z) + upi_egm(x),
+            transition=(a, z, e) -> R_egm * a,
+            transition_a=(a, z, e) -> R_egm,
+            beta=0.96, a_grid=grid_egm, mc=mc_l_egm)
+        res_egm = solve(p_egm)
+        @test res_egm.converged
+        res_ifp_egm = solve(ifp_egm(; R=R_egm, gamma=gamma_egm, mc=mc_l_egm,
+                                    y=k_egm, a_grid=grid_egm))
+        @test res_ifp_egm.converged
+        z_l_egm = mc_l_egm.state_values
+        for j in 1:2, m in range(0.0, 15.0, length=300)
+            @test res_egm(m, j) ≈ res_ifp_egm(m + k_egm(z_l_egm[j]), j) atol=1e-10
+        end
+    end
+
+    @testset "general reward: interest rate depending on borrowing" begin
+        # Budget c + q(a) a = m with the price of the asset
+        # q(a) = 1 / (1.03 + 0.02 (exp(-a) - 1)), so that the interest rate
+        # rises with borrowing, and m' = a + z'. The reward is
+        # u(m - q(a) a), so -r_a = u'(c) (q(a) a)' differs from r_m = u'(c).
+        # (q(a) a)' is positive for a >= -1.
+        gamma_egm = 1.5
+        up_egm, upi_egm = u_pair_egm(gamma_egm)
+        q_egm = a -> 1 / (1.03 + 0.02 * (exp(-a) - 1))
+        dqa_egm = a -> (1.01 + 0.02 * exp(-a) * (1 + a)) /
+                       (1.01 + 0.02 * exp(-a))^2               # (q(a) a)'
+        a_min_egm = -1.0
+        mc_q_egm = MarkovChain([0.6 0.4; 0.05 0.95], [0.5, 1.0])  # income
+        p_egm = EGMProblem(;
+            reward_m=(m, z, a) -> up_egm(m - q_egm(a) * a),
+            foc_inv=(x, z, a) -> q_egm(a) * a + upi_egm(x / dqa_egm(a)),
+            transition=(a, z, e) -> a + z,
+            transition_a=(a, z, e) -> 1.0,
+            beta=0.96, a_grid=QuantEcon.power_grid(200, a_min_egm, 16.0),
+            mc=mc_q_egm)
+        res_egm = solve(p_egm)
+        @test res_egm.converged
+        # -r_a differs from r_m: at c = 1 and a = 0, u'(1) = 1 and
+        # (q(a) a)' = q(0) = 1 / 1.03
+        @test dqa_egm(0.0) ≈ 1 / 1.03
+        @test p_egm.reward_m(1.0, 0.5, 0.0) * dqa_egm(0.0) <
+              p_egm.reward_m(1.0, 0.5, 0.0)
+
+        z_q_egm, P_q_egm = mc_q_egm.state_values, mc_q_egm.p
+        worst_egm, ineq_ok_egm, n_bind_egm = 0.0, true, 0
+        for j in 1:2, m in range(-0.9, 15.0, length=300)
+            a = res_egm(m, j)
+            lhs = up_egm(m - q_egm(a) * a) * dqa_egm(a)       # -r_a
+            rhs = p_egm.beta * sum(
+                P_q_egm[j, k] *
+                up_egm(a + z_q_egm[k] -
+                       q_egm(res_egm(a + z_q_egm[k], k)) *
+                       res_egm(a + z_q_egm[k], k))
+                for k in 1:2)
+            if a > a_min_egm + 1e-10
+                worst_egm = max(worst_egm, abs(lhs - rhs) / lhs)
+            else
+                ineq_ok_egm = ineq_ok_egm && lhs >= rhs * (1 - 1e-9)
+                n_bind_egm += 1
+            end
+        end
+        @test worst_egm < 1e-3     # equality at interior choices
+        @test ineq_ok_egm          # inequality where the constraint binds
+        @test n_bind_egm > 0       # the constraint binds at some points
+    end
+
     # The four lecture models, with the default parameters of the lectures,
     # built from the utility types
     @testset "lecture models" begin
