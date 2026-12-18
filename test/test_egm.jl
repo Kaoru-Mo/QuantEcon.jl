@@ -84,17 +84,43 @@
 
     @testset "feasibility check" begin
         mc_loose_egm = MarkovChain([0.6 0.4; 0.05 0.95], log.([0.5, 1.0]))
+        # The IFP of ifp_egm with a borrowing limit of 60, built from
+        # reward_m and foc_inv, for which the constructor does not check the
+        # consumption, so that the check in solve is tested
+        function loose_egm(gamma)
+            u_prime, u_prime_inv = u_pair_egm(gamma)
+            return EGMProblem(; reward_m=(m, z, a) -> u_prime(m - a),
+                              foc_inv=(x, z, a) -> a + u_prime_inv(x),
+                              transition=(a, z, e) -> 1.01 * a + exp(z),
+                              transition_a=(a, z, e) -> 1.01, beta=0.96,
+                              a_grid=range(-60.0, 16.0, length=200),
+                              mc=mc_loose_egm)
+        end
         # income 0.5 cannot repay the interest on a debt of 60 at r = 0.01:
         # consumption is negative, so the marginal reward is negative (log)
-        p_loose_egm = ifp_egm(; gamma=1.0, b=60.0, mc=mc_loose_egm)
+        p_loose_egm = loose_egm(1.0)
         @test p_loose_egm.reward_m(
             p_loose_egm.transition(-60.0, log(0.5), 0.0), log(0.5), -60.0) < 0
         @test_throws ArgumentError solve(p_loose_egm)
         # ... or the marginal reward throws a DomainError (CRRA)
-        p_loose_egm = ifp_egm(; gamma=1.5, b=60.0, mc=mc_loose_egm)
+        p_loose_egm = loose_egm(1.5)
         @test_throws DomainError p_loose_egm.reward_m(
             p_loose_egm.transition(-60.0, log(0.5), 0.0), log(0.5), -60.0)
         @test_throws ArgumentError solve(p_loose_egm)
+        # When u_prime is given, the constructor checks the consumption. For
+        # gamma = 2 the marginal utility is positive also for negative
+        # consumption, so the check in solve does not detect this: without
+        # the check in the constructor, solve converges to a wrong solution
+        # on the evenly spaced grid, and throws an error on an endogenous
+        # grid that is not monotone on the power grid.
+        @test u_pair_egm(2.0)[1](-0.1) > 0
+        for gamma_egm in (1.0, 1.5, 2.0),
+            grid_egm in (range(-60.0, 16.0, length=200),
+                         QuantEcon.power_grid(200, -60.0, 16.0))
+            @test_throws ArgumentError ifp_egm(; gamma=gamma_egm,
+                                               mc=mc_loose_egm,
+                                               a_grid=grid_egm)
+        end
         # zero consumption next period gives an infinite marginal utility,
         # which is allowed
         p_cake_egm = ifp_egm(; R=1.0, gamma=1.0, y=z -> 0.0)

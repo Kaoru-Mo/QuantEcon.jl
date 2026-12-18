@@ -94,13 +94,16 @@ an `ArgumentError`.
 - `reward_m` and `foc_inv`: the partial derivative of a general reward
   `r(m, z, a)` and the inverse of the first-order condition.
 
-Since the utility types extend `u` linearly below `1e-10`, `derivative(u, c)`
-is positive even for negative consumption, and the check in `solve` that the
-marginal reward is positive does not detect an infeasible lower bound of
-saving. When `u` is given, the constructor therefore checks that the
-consumption next period is not negative when saving is at its lower bound,
-that is, `transition(a_grid[1], z', e') - a_grid[1] >= 0` for all `z'` and
-`e'`, and throws an `ArgumentError` otherwise.
+When the reward is `u(m - a)`, that is, when `u` or the pair `u_prime` and
+`u_prime_inv` is given, the constructor checks that the consumption next
+period is not negative when saving is at its lower bound, that is,
+`transition(a_grid[1], z', e') - a_grid[1] >= 0` for all `z'` and `e'`, and
+throws an `ArgumentError` otherwise. The check in `solve` that the marginal
+reward is positive does not detect every such lower bound, since the marginal
+utility can be positive even for negative consumption: the utility types
+extend `u` linearly below `1e-10`, and `u_prime(c) = c^(-2)` is positive for
+`c < 0`. For a utility function that allows negative consumption, such as
+exponential utility, give `reward_m` and `foc_inv` instead.
 
 # Arguments
 
@@ -179,7 +182,10 @@ function EGMProblem(; transition, transition_a, beta::Real,
     if length(grid) < 2 || !all(diff(grid) .> 0)
         throw(ArgumentError("a_grid must be increasing with at least two points"))
     end
-    u === nothing || _egm_check_consumption(transition, grid[1], mc, e_vals)
+    # The reward is u(m - a) unless `reward_m` is given
+    if reward_m === nothing
+        _egm_check_consumption(transition, grid[1], mc, e_vals)
+    end
 
     return EGMProblem(r_m, f_inv, transition, transition_a,
                       Float64(beta), grid, mc, e_vals, w)
