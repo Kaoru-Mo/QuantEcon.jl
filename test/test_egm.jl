@@ -521,4 +521,243 @@
         @test ineq_ok_lec
     end
 
+    # Income fluctuation problem with m' = R a + z' and the lower bound
+    # a_min[j] of saving in the j-th state; a_min=nothing leaves it out. With
+    # utype=true, it is built from the utility type, otherwise from the
+    # marginal utility and its inverse.
+    function ifp_a_min_egm(P, a_min, a_grid; y=[1.0, 2.0], R=1.02, beta=0.96,
+                           gamma=2.0, utype=true)
+        bounds = a_min === nothing ? (;) : (; a_min)
+        common = (transition=(a, z, e) -> R * a + z,
+                  transition_a=(a, z, e) -> R, beta, a_grid,
+                  mc=MarkovChain(P, y), bounds...)
+        utype && return EGMProblem(; u=u_type_egm(gamma), common...)
+        u_prime, u_prime_inv = u_pair_egm(gamma)
+        return EGMProblem(; u_prime, u_prime_inv, common...)
+    end
+
+    # Grid up to 16 with points concentrated near each of the lower bounds
+    # a_min. The consumption function has a kink where the constraint starts to
+    # bind, near which linear interpolation needs a fine grid.
+    grid_a_min_egm(a_min; n=400) =
+        sort(union((QuantEcon.power_grid(n, lb, 16.0) for lb in a_min)...))
+
+    # Whether the elements of m are NaN below the lower bound of each state,
+    # and only there
+    nan_below_egm(m, a_grid, a_min) = isnan.(m) == (a_grid .< a_min')
+
+    # Check of the result in the j-th state, with the lower bound p.a_min[j]:
+    # largest relative Euler residual at interior choices, whether the Euler
+    # inequality holds where the constraint binds, the number of points at
+    # which it binds, and the smallest action. For the reward u(m - a).
+    function euler_check_a_min_egm(p, res, ms, j)
+        z_vals, P = p.mc.state_values, p.mc.p
+        worst, ineq_ok, n_bind, a_low = 0.0, true, 0, Inf
+        for m in ms
+            a = res(m, j)
+            a_low = min(a_low, a)
+            rhs = 0.0
+            for k in eachindex(z_vals)
+                P[j, k] > 0 || continue
+                m_next = p.transition(a, z_vals[k], 0.0)
+                rhs += p.beta * P[j, k] * p.transition_a(a, z_vals[k], 0.0) *
+                       p.reward_m(m_next, z_vals[k], res(m_next, k))
+            end
+            lhs = p.reward_m(m, z_vals[j], a)
+            if a > p.a_min[j] + 1e-10
+                worst = max(worst, abs(lhs - rhs) / lhs)
+            else
+                ineq_ok = ineq_ok && lhs >= rhs * (1 - 1e-9)
+                n_bind += 1
+            end
+        end
+        return (; worst, ineq_ok, n_bind, a_low)
+    end
+
+    P_a_min_egm = [0.6 0.4; 0.05 0.95]
+
+    @testset "a_min: default" begin
+        # the default is a_grid[1] in every state
+        for utype_egm in (true, false), gamma_egm in (1.0, 1.5), b_egm in (0.0, 1.0)
+            grid_egm = QuantEcon.power_grid(200, -b_egm, 16.0)
+            p0_egm = ifp_a_min_egm(P_a_min_egm, nothing, grid_egm;
+                                   gamma=gamma_egm, utype=utype_egm)
+            p1_egm = ifp_a_min_egm(P_a_min_egm, fill(grid_egm[1], 2), grid_egm;
+                                   gamma=gamma_egm, utype=utype_egm)
+            @test p0_egm.a_min == p1_egm.a_min == fill(-b_egm, 2)
+            res0_egm, res1_egm = solve(p0_egm), solve(p1_egm)
+            @test res0_egm.converged
+            @test res0_egm.num_iter == res1_egm.num_iter
+            @test res0_egm.m == res1_egm.m
+            @test !any(isnan, res0_egm.m)
+        end
+    end
+
+    @testset "a_min: same lower bound with a grid below it" begin
+        b_egm = -1.0
+        grid_egm = QuantEcon.power_grid(200, b_egm, 16.0)
+        # A debt of 60 cannot be repaid, so the points below b_egm must not be
+        # used: with the marginal utility, they would throw a DomainError
+        low_egm = collect(range(-60.0, -1.1, length=20))
+        grid_low_egm = vcat(low_egm, grid_egm)
+        n_low_egm = length(low_egm)
+        for utype_egm in (true, false)
+            make_egm = (a_min, a_grid) -> ifp_a_min_egm(
+                P_a_min_egm, a_min, a_grid; gamma=1.5, utype=utype_egm)
+            res_egm = solve(make_egm(nothing, grid_egm))
+            p_low_egm = make_egm([b_egm, b_egm], grid_low_egm)
+            res_low_egm = solve(p_low_egm)
+            @test res_egm.converged && res_low_egm.converged
+            @test res_low_egm.num_iter == res_egm.num_iter
+            @test res_low_egm.m[n_low_egm+1:end, :] == res_egm.m
+            @test all(isnan, res_low_egm.m[1:n_low_egm, :])
+            # the same policy, also below the endogenous grid and above it
+            for j in 1:2, m in range(-0.95, 25.0, length=100)
+                @test res_low_egm(m, j) == res_egm(m, j)
+            end
+            # the rows below the lower bound are not used by egm_step
+            m_in_egm = copy(res_low_egm.m)
+            m_in_egm[1:n_low_egm, :] .= 100.0
+            @test isequal(QuantEcon.egm_step(p_low_egm, m_in_egm),
+                          QuantEcon.egm_step(p_low_egm, res_low_egm.m))
+        end
+    end
+
+    @testset "a_min: different lower bounds" begin
+        a_min_egm = [-0.3, -1.0]
+        grid_egm = grid_a_min_egm(a_min_egm)
+        for utype_egm in (true, false)
+            p_egm = ifp_a_min_egm(P_a_min_egm, a_min_egm, grid_egm;
+                                  utype=utype_egm)
+            @test p_egm.a_min == a_min_egm
+            res_egm = solve(p_egm)
+            @test res_egm.converged
+            @test res_egm.a_min == a_min_egm
+            @test res_egm.a_min !== p_egm.a_min    # a copy
+            @test nan_below_egm(res_egm.m, grid_egm, a_min_egm)
+            for j in 1:2
+                chk_egm = euler_check_a_min_egm(
+                    p_egm, res_egm, range(a_min_egm[j] + 0.05, 15.0, length=600), j)
+                @test chk_egm.worst < 1e-3    # equality at interior choices
+                @test chk_egm.ineq_ok         # inequality where it binds
+                @test chk_egm.n_bind > 0      # it binds at some points
+                @test chk_egm.a_low >= a_min_egm[j]
+                # the action is a_min[j] up to the first endogenous grid point
+                i_egm = findfirst(==(a_min_egm[j]), grid_egm)
+                m_first_egm = res_egm.m[i_egm, j]
+                @test res_egm(m_first_egm, j) == a_min_egm[j]
+                @test res_egm(m_first_egm - 0.1, j) == a_min_egm[j]
+                @test res_egm(m_first_egm + 0.1, j) > a_min_egm[j]
+            end
+            # the first iteration: the action tomorrow is a_min[k]
+            res1_egm = solve(p_egm; max_iter=1)
+            @test !res1_egm.converged
+            @test nan_below_egm(res1_egm.m, grid_egm, a_min_egm)
+            m1_egm = [a + (0.96 * 1.02 * sum(
+                          P_a_min_egm[j, k] *
+                          (1.02 * a + (1.0, 2.0)[k] - a_min_egm[k])^(-2)
+                          for k in 1:2))^(-1 / 2)
+                      for a in grid_egm, j in 1:2]
+            used_egm = grid_egm .>= a_min_egm'
+            @test res1_egm.m[used_egm] ≈ m1_egm[used_egm]
+        end
+    end
+
+    @testset "a_min: checks" begin
+        a_min_egm = [-0.3, -1.0]
+        grid_egm = grid_a_min_egm(a_min_egm)
+        for utype_egm in (true, false)
+            make_egm = (a_min; a_grid=grid_egm, kwargs...) -> ifp_a_min_egm(
+                P_a_min_egm, a_min, a_grid; utype=utype_egm, kwargs...)
+            @test make_egm(a_min_egm) isa EGMProblem
+            # wrong length
+            for bad_egm in (Float64[], [-0.3], [-0.3, -1.0, -1.0])
+                @test_throws ArgumentError make_egm(bad_egm)
+                @test_throws "one element for each" make_egm(bad_egm)
+            end
+            # not a point of a_grid
+            for bad_egm in ([-0.3 + 1e-9, -1.0], [-0.3, NaN], [-0.3, 17.0])
+                @test_throws ArgumentError make_egm(bad_egm)
+                @test_throws "not a point of a_grid" make_egm(bad_egm)
+            end
+            # smaller than a_grid[1]
+            @test_throws ArgumentError make_egm([-0.3, -1.1])
+            @test_throws "smaller than a_grid[1]" make_egm([-0.3, -1.1])
+            # the last point of a_grid: no point above it
+            @test_throws ArgumentError make_egm([-0.3, 16.0])
+            @test_throws "last point of a_grid" make_egm([-0.3, 16.0])
+        end
+
+        # A debt of 2 in the second state cannot be repaid when the next state
+        # is the first one: 1.02 * (-2) + 1 - (-0.3) < 0. It can be when the
+        # lower bound is -2 in the first state, too.
+        bad_egm, ok_egm = [-0.3, -2.0], [-2.0, -2.0]
+        grid2_egm = grid_a_min_egm(bad_egm)
+        # With the reward u(m - a), the constructor throws, also for
+        # gamma = 2, where u_prime is positive for negative consumption
+        for gamma_egm in (1.0, 1.5, 2.0), utype_egm in (true, false)
+            make_egm = a_min -> ifp_a_min_egm(P_a_min_egm, a_min, grid2_egm;
+                                              gamma=gamma_egm, utype=utype_egm)
+            @test_throws ArgumentError make_egm(bad_egm)
+            @test_throws "lower bound of saving is not feasible" make_egm(bad_egm)
+            @test solve(make_egm(ok_egm)).converged
+        end
+        # With reward_m and foc_inv, solve does: the marginal reward is
+        # negative (log) or throws a DomainError (CRRA)
+        for gamma_egm in (1.0, 1.5)
+            up_egm, upi_egm = u_pair_egm(gamma_egm)
+            make_egm = a_min -> EGMProblem(;
+                reward_m=(m, z, a) -> up_egm(m - a),
+                foc_inv=(x, z, a) -> a + upi_egm(x),
+                transition=(a, z, e) -> 1.02 * a + z,
+                transition_a=(a, z, e) -> 1.02, beta=0.96,
+                a_grid=grid2_egm, a_min, mc=MarkovChain(P_a_min_egm, [1.0, 2.0]))
+            p_bad_egm = make_egm(bad_egm)
+            @test_throws ArgumentError solve(p_bad_egm)
+            @test_throws "lower bound of the action is not feasible" solve(p_bad_egm)
+            @test solve(make_egm(ok_egm)).converged
+        end
+    end
+
+    @testset "a_min: transitions with zero probability" begin
+        # The second state is absorbing, so its lower bound -2 is allowed,
+        # although it could not be repaid in the first state
+        a_min_egm = [-0.3, -2.0]
+        grid_egm = grid_a_min_egm(a_min_egm)
+        P0_egm, P1_egm = [0.5 0.5; 0.0 1.0], [0.5 0.5; 0.1 0.9]
+        # With the marginal utility and gamma = 1.5, a transition from the
+        # second state to the first one would throw a DomainError
+        for (gamma_egm, utype_egm) in ((2.0, true), (2.0, false), (1.5, false))
+            p_egm = ifp_a_min_egm(P0_egm, a_min_egm, grid_egm;
+                                  gamma=gamma_egm, utype=utype_egm)
+            res_egm = solve(p_egm)
+            @test res_egm.converged
+            @test nan_below_egm(res_egm.m, grid_egm, a_min_egm)
+            for j in 1:2
+                chk_egm = euler_check_a_min_egm(
+                    p_egm, res_egm, range(a_min_egm[j] + 0.05, 15.0, length=300), j)
+                @test chk_egm.worst < 1e-3
+                @test chk_egm.ineq_ok
+                @test chk_egm.a_low >= a_min_egm[j]
+            end
+        end
+        # not allowed if the transition has positive probability
+        for (gamma_egm, utype_egm) in ((2.0, true), (2.0, false), (1.5, false))
+            @test_throws ArgumentError ifp_a_min_egm(
+                P1_egm, a_min_egm, grid_egm; gamma=gamma_egm, utype=utype_egm)
+        end
+
+        # A state that is never reached: income -5 there would not be enough
+        # to repay any debt, but only its current choices matter
+        P2_egm = [0.0 1.0; 0.0 1.0]
+        p_egm = ifp_a_min_egm(P2_egm, a_min_egm, grid_egm; y=[-5.0, 2.0],
+                              gamma=1.5, utype=false)
+        res_egm = solve(p_egm)
+        @test res_egm.converged
+        @test nan_below_egm(res_egm.m, grid_egm, a_min_egm)
+        # the two states differ only in the lower bound today
+        used_egm = grid_egm .>= a_min_egm[1]
+        @test res_egm.m[used_egm, 1] == res_egm.m[used_egm, 2]
+    end
+
 end  # @testset
