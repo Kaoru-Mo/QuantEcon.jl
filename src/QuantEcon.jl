@@ -189,6 +189,7 @@ include("lcp_lemke.jl")
 include("modeltools/utility.jl")
 include("modeltools/types.jl")
 include("egm.jl")
+include("dcegm.jl")
 
 function __init__()
     Base.Experimental.register_error_hint(MethodError) do io, exc, argtypes, kwargs
