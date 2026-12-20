@@ -40,6 +40,7 @@ tests = [
         "lcp_lemke",
         "interp",
         "egm",
+        "dcegm",
         "sampler",
         "util",
         "pomdps",
